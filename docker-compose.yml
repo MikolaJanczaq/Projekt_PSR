@@ -32,6 +32,9 @@ services:
       - psr-dev-net
 
   agent-2:
+    build:
+      context: ./docker
+      dockerfile: Dockerfile.agent
     image: psr-launcher-agent-dev:latest
     depends_on:
       - agent-1
