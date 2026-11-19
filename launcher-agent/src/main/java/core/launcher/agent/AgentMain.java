@@ -1,10 +1,17 @@
 package core.launcher.agent;
 
+import core.launcher.agent.net.ServerConnectionManager;
+import core.launcher.agent.net.SystemInfoCollector;
 import core.launcher.common.config.CliArgs;
 import core.launcher.common.util.AppLogger;
+import core.launcher.common.util.LamportClock;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.logging.Logger;
 
+/**
+ * Entry point for the execution node (agent) of the distributed application launcher.
+ */
 public final class AgentMain {
 
     public static void main(String[] args) {
@@ -25,6 +32,31 @@ public final class AgentMain {
                 config.nodeName(),
                 config.maxConcurrentTasks()
         ));
+
+        LamportClock logicalClock = new LamportClock();
+        SystemInfoCollector systemInfoCollector = new SystemInfoCollector(config);
+        ServerConnectionManager connectionManager = new ServerConnectionManager(
+                config,
+                systemInfoCollector,
+                logicalClock
+        );
+        CountDownLatch shutdownLatch = new CountDownLatch(1);
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            log.info("Shutdown signal received, disconnecting agent...");
+            connectionManager.close();
+            shutdownLatch.countDown();
+        }, "agent-shutdown-hook"));
+
+        connectionManager.start();
+
+        try {
+            shutdownLatch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            connectionManager.close();
+        }
     }
 
     private static void printUsage() {

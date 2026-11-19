@@ -2,9 +2,18 @@ package core.launcher.server;
 
 import core.launcher.common.config.CliArgs;
 import core.launcher.common.util.AppLogger;
+import core.launcher.common.util.LamportClock;
+import core.launcher.server.net.TcpAcceptor;
+import core.launcher.server.registry.NodeRegistry;
 
+import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
+/**
+ * Entry point for the coordinator server of the distributed application launcher.
+ */
 public final class ServerMain {
 
     public static void main(String[] args) {
@@ -27,6 +36,30 @@ public final class ServerMain {
                 config.offlineTimeoutMs(),
                 config.resultsDir()
         ));
+
+        LamportClock logicalClock = new LamportClock();
+        NodeRegistry nodeRegistry = new NodeRegistry(config);
+        TcpAcceptor acceptor = new TcpAcceptor(config, nodeRegistry, logicalClock);
+        CountDownLatch shutdownLatch = new CountDownLatch(1);
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            log.info("Shutdown signal received, stopping server...");
+            acceptor.close();
+            shutdownLatch.countDown();
+        }, "server-shutdown-hook"));
+
+        try {
+            acceptor.start();
+            log.info("Server is ready and waiting for agent connections (press Ctrl+C to stop).");
+            shutdownLatch.await();
+        } catch (IOException e) {
+            log.log(Level.SEVERE, "Failed to start TCP Acceptor on port " + config.port(), e);
+            System.exit(1);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            acceptor.close();
+        }
     }
 
     private static void printUsage() {
