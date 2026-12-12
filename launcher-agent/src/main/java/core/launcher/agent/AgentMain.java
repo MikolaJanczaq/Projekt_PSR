@@ -1,11 +1,13 @@
 package core.launcher.agent;
 
+import core.launcher.agent.net.HeartbeatSender;
 import core.launcher.agent.net.ServerConnectionManager;
 import core.launcher.agent.net.SystemInfoCollector;
 import core.launcher.common.config.CliArgs;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
 
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.logging.Logger;
 
@@ -40,10 +42,20 @@ public final class AgentMain {
                 systemInfoCollector,
                 logicalClock
         );
+        HeartbeatSender heartbeatSender = new HeartbeatSender(
+                config,
+                connectionManager,
+                systemInfoCollector,
+                logicalClock,
+                List::of
+        );
+        connectionManager.addSessionListener(heartbeatSender);
+
         CountDownLatch shutdownLatch = new CountDownLatch(1);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Shutdown signal received, disconnecting agent...");
+            heartbeatSender.close();
             connectionManager.close();
             shutdownLatch.countDown();
         }, "agent-shutdown-hook"));
@@ -55,6 +67,7 @@ public final class AgentMain {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            heartbeatSender.close();
             connectionManager.close();
         }
     }

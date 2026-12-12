@@ -4,6 +4,7 @@ import core.launcher.common.config.CliArgs;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
 import core.launcher.server.net.TcpAcceptor;
+import core.launcher.server.registry.HeartbeatMonitor;
 import core.launcher.server.registry.NodeRegistry;
 
 import java.io.IOException;
@@ -39,16 +40,19 @@ public final class ServerMain {
 
         LamportClock logicalClock = new LamportClock();
         NodeRegistry nodeRegistry = new NodeRegistry(config);
+        HeartbeatMonitor heartbeatMonitor = new HeartbeatMonitor(config, nodeRegistry);
         TcpAcceptor acceptor = new TcpAcceptor(config, nodeRegistry, logicalClock);
         CountDownLatch shutdownLatch = new CountDownLatch(1);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Shutdown signal received, stopping server...");
+            heartbeatMonitor.close();
             acceptor.close();
             shutdownLatch.countDown();
         }, "server-shutdown-hook"));
 
         try {
+            heartbeatMonitor.start();
             acceptor.start();
             log.info("Server is ready and waiting for agent connections (press Ctrl+C to stop).");
             shutdownLatch.await();
@@ -58,6 +62,7 @@ public final class ServerMain {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            heartbeatMonitor.close();
             acceptor.close();
         }
     }

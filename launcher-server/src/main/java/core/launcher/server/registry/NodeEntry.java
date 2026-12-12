@@ -14,6 +14,12 @@ import java.util.List;
  */
 public final class NodeEntry {
 
+    public enum HeartbeatUpdateResult {
+        UPDATED,
+        RECOVERED_TO_ACTIVE,
+        STALE_EPOCH
+    }
+
     private final String nodeId;
     private NodeInfo nodeInfo;
     private long sessionEpoch;
@@ -57,7 +63,7 @@ public final class NodeEntry {
         return (previousSession != newSession) ? previousSession : null;
     }
 
-    public synchronized boolean onHeartbeat(
+    public synchronized HeartbeatUpdateResult onHeartbeat(
             long messageEpoch,
             List<String> runningTasks,
             int reportedFreeSlots,
@@ -66,7 +72,7 @@ public final class NodeEntry {
             long nowMs
     ) {
         if (messageEpoch != this.sessionEpoch) {
-            return false;
+            return HeartbeatUpdateResult.STALE_EPOCH;
         }
         this.lastHeartbeatEpochMs = nowMs;
         this.runningTaskIds = (runningTasks == null) ? List.of() : List.copyOf(runningTasks);
@@ -75,8 +81,9 @@ public final class NodeEntry {
         this.freeMemoryBytes = freeMemBytes;
         if (this.status == NodeStatus.SUSPECTED) {
             this.status = NodeStatus.ACTIVE;
+            return HeartbeatUpdateResult.RECOVERED_TO_ACTIVE;
         }
-        return true;
+        return HeartbeatUpdateResult.UPDATED;
     }
 
     public synchronized boolean onSessionClosed(ClientSession closedSession, boolean graceful) {
@@ -90,27 +97,29 @@ public final class NodeEntry {
         return true;
     }
 
-    public synchronized boolean markSuspectedIfActive() {
-        if (this.status == NodeStatus.ACTIVE) {
+    public synchronized boolean markSuspectedIfActive(long nowMs, long suspectedTimeoutMs) {
+        if (this.status == NodeStatus.ACTIVE && (nowMs - this.lastHeartbeatEpochMs) > suspectedTimeoutMs) {
             this.status = NodeStatus.SUSPECTED;
             return true;
         }
         return false;
     }
 
-    public synchronized boolean markOffline() {
-        if (this.status == NodeStatus.ACTIVE || this.status == NodeStatus.SUSPECTED) {
+    /**
+     * Marks an ACTIVE or SUSPECTED node as OFFLINE if heartbeat silence exceeds offlineTimeoutMs,
+     * detaching and returning the hung ClientSession so the caller can close it outside lock scope.
+     */
+    public synchronized OfflineTransition markOfflineIfTimedOut(long nowMs, long offlineTimeoutMs) {
+        if ((this.status == NodeStatus.ACTIVE || this.status == NodeStatus.SUSPECTED)
+                && (nowMs - this.lastHeartbeatEpochMs) > offlineTimeoutMs) {
             this.status = NodeStatus.OFFLINE;
             ClientSession sessionToClose = this.activeSession;
             this.activeSession = null;
             this.runningTaskIds = List.of();
             this.freeSlots = 0;
-            if (sessionToClose != null) {
-                sessionToClose.closeQuietly();
-            }
-            return true;
+            return new OfflineTransition(true, sessionToClose);
         }
-        return false;
+        return new OfflineTransition(false, null);
     }
 
     public synchronized boolean send(Message message) {
@@ -158,5 +167,8 @@ public final class NodeEntry {
 
     public synchronized long freeMemoryBytes() {
         return freeMemoryBytes;
+    }
+
+    public record OfflineTransition(boolean transitioned, ClientSession detachedSession) {
     }
 }

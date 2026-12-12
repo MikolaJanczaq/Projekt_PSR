@@ -17,16 +17,20 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
  * Manages the persistent TCP connection from an agent to the coordinator server.
- * Handles initial registration, session epoch tracking, and automatic reconnection
- * with exponential backoff upon connection loss.
+ * Handles initial registration, session epoch tracking, session lifecycle notifications,
+ * and automatic reconnection with exponential backoff upon connection loss.
  */
 public final class ServerConnectionManager implements ConnectionListener, Closeable {
 
@@ -36,6 +40,7 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
     private final AgentConfig config;
     private final SystemInfoCollector systemInfoCollector;
     private final LamportClock logicalClock;
+    private final List<AgentSessionListener> sessionListeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean registered = new AtomicBoolean(false);
 
@@ -55,6 +60,14 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
         this.systemInfoCollector = systemInfoCollector;
         this.logicalClock = logicalClock;
         this.assignedNodeId = systemInfoCollector.currentNodeId();
+    }
+
+    public void addSessionListener(AgentSessionListener listener) {
+        sessionListeners.add(Objects.requireNonNull(listener, "listener must not be null"));
+    }
+
+    public void removeSessionListener(AgentSessionListener listener) {
+        sessionListeners.remove(listener);
     }
 
     public void start() {
@@ -200,6 +213,9 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
                 sessionEpoch,
                 heartbeatIntervalMs
         ));
+
+        notifySessionListeners(listener ->
+                listener.onRegistered(assignedNodeId, sessionEpoch, heartbeatIntervalMs));
     }
 
     @Override
@@ -212,9 +228,20 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
                 LOG.info("Disconnected from server.");
             }
         }
+        notifySessionListeners(AgentSessionListener::onDisconnected);
         CountDownLatch latch = this.disconnectLatch;
         if (latch != null) {
             latch.countDown();
+        }
+    }
+
+    private void notifySessionListeners(Consumer<AgentSessionListener> action) {
+        for (AgentSessionListener listener : sessionListeners) {
+            try {
+                action.accept(listener);
+            } catch (Exception ex) {
+                LOG.log(Level.WARNING, "Unhandled exception in AgentSessionListener", ex);
+            }
         }
     }
 

@@ -1,7 +1,6 @@
 package core.launcher.server.registry;
 
 import core.launcher.common.model.NodeInfo;
-import core.launcher.common.model.NodeStatus;
 import core.launcher.common.protocol.HeartbeatMessage;
 import core.launcher.common.protocol.RegisterMessage;
 import core.launcher.common.util.AppLogger;
@@ -12,15 +11,18 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
  * Central registry of execution nodes connected to the coordinator server.
  * Handles node registration, authentication token verification, sessionEpoch assignment,
- * and node lookup.
+ * heartbeat updates, failure transitions, and node lookup.
  */
 public final class NodeRegistry {
 
@@ -28,10 +30,19 @@ public final class NodeRegistry {
 
     private final ServerConfig config;
     private final Map<String, NodeEntry> nodesById = new ConcurrentHashMap<>();
+    private final List<NodeEventListener> listeners = new CopyOnWriteArrayList<>();
     private final AtomicInteger generatedIdCounter = new AtomicInteger(0);
 
     public NodeRegistry(ServerConfig config) {
         this.config = config;
+    }
+
+    public void addListener(NodeEventListener listener) {
+        listeners.add(Objects.requireNonNull(listener, "listener must not be null"));
+    }
+
+    public void removeListener(NodeEventListener listener) {
+        listeners.remove(listener);
     }
 
     public RegistrationOutcome register(RegisterMessage message, ClientSession session) {
@@ -96,9 +107,10 @@ public final class NodeRegistry {
         }
 
         long assignedEpoch = assignedEpochHolder[0];
+        boolean isReconnect = isReconnectHolder[0];
         session.bindNode(assignedId, assignedEpoch);
 
-        if (isReconnectHolder[0]) {
+        if (isReconnect) {
             LOG.info(() -> String.format(
                     "Node re-registered: id=%s, host=%s, ip=%s, os=%s, cpus=%d, maxTasks=%d, epoch=%d",
                     assignedId,
@@ -122,6 +134,7 @@ public final class NodeRegistry {
             ));
         }
 
+        notifyListeners(listener -> listener.onNodeRegistered(entry, isReconnect));
         return RegistrationOutcome.accepted(entry, assignedEpoch);
     }
 
@@ -134,8 +147,7 @@ public final class NodeRegistry {
             LOG.warning(() -> "Received heartbeat from unknown nodeId=" + message.nodeId());
             return false;
         }
-        NodeStatus previousStatus = entry.status();
-        boolean updated = entry.onHeartbeat(
+        NodeEntry.HeartbeatUpdateResult result = entry.onHeartbeat(
                 message.sessionEpoch(),
                 message.runningTaskIds(),
                 message.freeSlots(),
@@ -143,7 +155,7 @@ public final class NodeRegistry {
                 message.freeMemoryBytes(),
                 System.currentTimeMillis()
         );
-        if (!updated) {
+        if (result == NodeEntry.HeartbeatUpdateResult.STALE_EPOCH) {
             LOG.warning(() -> String.format(
                     "Ignored stale heartbeat from nodeId=%s (msgEpoch=%d, currentEpoch=%d)",
                     message.nodeId(),
@@ -152,18 +164,51 @@ public final class NodeRegistry {
             ));
             return false;
         }
-        if (previousStatus == NodeStatus.SUSPECTED) {
+        if (result == NodeEntry.HeartbeatUpdateResult.RECOVERED_TO_ACTIVE) {
             LOG.info(() -> "Node recovered from SUSPECTED to ACTIVE: nodeId=" + message.nodeId());
+            notifyListeners(listener -> listener.onNodeRecovered(entry));
         } else {
             LOG.fine(() -> String.format(
-                    "Heartbeat from nodeId=%s (epoch=%d, runningTasks=%d, freeSlots=%d)",
+                    "Heartbeat from nodeId=%s (epoch=%d, runningTasks=%d, freeSlots=%d, cpu=%.1f%%)",
                     message.nodeId(),
                     message.sessionEpoch(),
                     message.runningTaskIds().size(),
-                    message.freeSlots()
+                    message.freeSlots(),
+                    message.systemCpuLoad()
             ));
         }
         return true;
+    }
+
+    public void markNodeSuspected(NodeEntry entry, long nowMs, long suspectedTimeoutMs) {
+        if (entry.markSuspectedIfActive(nowMs, suspectedTimeoutMs)) {
+            long silenceMs = nowMs - entry.lastHeartbeatEpochMs();
+            LOG.warning(() -> String.format(
+                    "Node marked SUSPECTED (no heartbeat for %d ms): id=%s, epoch=%d",
+                    silenceMs,
+                    entry.nodeId(),
+                    entry.sessionEpoch()
+            ));
+            notifyListeners(listener -> listener.onNodeSuspected(entry, silenceMs));
+        }
+    }
+
+    public void markNodeOfflineOnTimeout(NodeEntry entry, long nowMs, long offlineTimeoutMs) {
+        long silenceMs = nowMs - entry.lastHeartbeatEpochMs();
+        NodeEntry.OfflineTransition transition = entry.markOfflineIfTimedOut(nowMs, offlineTimeoutMs);
+        if (transition.transitioned()) {
+            if (transition.detachedSession() != null) {
+                transition.detachedSession().closeQuietly();
+            }
+            String reason = "Heartbeat timeout (" + silenceMs + " ms without heartbeat)";
+            LOG.warning(() -> String.format(
+                    "Node marked OFFLINE (%s): id=%s, epoch=%d",
+                    reason,
+                    entry.nodeId(),
+                    entry.sessionEpoch()
+            ));
+            notifyListeners(listener -> listener.onNodeOffline(entry, reason));
+        }
     }
 
     public void onSessionClosed(ClientSession session, boolean graceful, String details) {
@@ -183,6 +228,7 @@ public final class NodeRegistry {
                         session.sessionEpoch(),
                         details
                 ));
+                notifyListeners(listener -> listener.onNodeDisconnected(entry, details));
             } else {
                 LOG.warning(() -> String.format(
                         "Node connection lost (marked OFFLINE): id=%s, epoch=%d, cause=%s",
@@ -190,6 +236,7 @@ public final class NodeRegistry {
                         session.sessionEpoch(),
                         details
                 ));
+                notifyListeners(listener -> listener.onNodeOffline(entry, details));
             }
         }
     }
@@ -202,6 +249,16 @@ public final class NodeRegistry {
         List<NodeEntry> list = new ArrayList<>(nodesById.values());
         list.sort(Comparator.comparing(NodeEntry::nodeId));
         return list;
+    }
+
+    private void notifyListeners(java.util.function.Consumer<NodeEventListener> action) {
+        for (NodeEventListener listener : listeners) {
+            try {
+                action.accept(listener);
+            } catch (Exception ex) {
+                LOG.log(Level.WARNING, "Unhandled exception in NodeEventListener", ex);
+            }
+        }
     }
 
     private String nextGeneratedNodeId() {
