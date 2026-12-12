@@ -4,12 +4,15 @@ import core.launcher.agent.AgentConfig;
 import core.launcher.common.model.NodeInfo;
 import core.launcher.common.net.ConnectionListener;
 import core.launcher.common.net.TcpConnection;
+import core.launcher.common.protocol.CancelTaskMessage;
 import core.launcher.common.protocol.DisconnectMessage;
 import core.launcher.common.protocol.ErrorMessage;
 import core.launcher.common.protocol.HeartbeatAckMessage;
 import core.launcher.common.protocol.Message;
 import core.launcher.common.protocol.RegisterAckMessage;
 import core.launcher.common.protocol.RegisterMessage;
+import core.launcher.common.protocol.RunTaskMessage;
+import core.launcher.common.protocol.TaskResultAckMessage;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
 
@@ -30,7 +33,7 @@ import java.util.logging.Logger;
 /**
  * Manages the persistent TCP connection from an agent to the coordinator server.
  * Handles initial registration, session epoch tracking, session lifecycle notifications,
- * and automatic reconnection with exponential backoff upon connection loss.
+ * task command dispatching, and automatic reconnection with exponential backoff.
  */
 public final class ServerConnectionManager implements ConnectionListener, Closeable {
 
@@ -44,6 +47,7 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean registered = new AtomicBoolean(false);
 
+    private volatile Consumer<Message> taskMessageHandler;
     private volatile TcpConnection activeConnection;
     private volatile CountDownLatch disconnectLatch;
     private volatile String assignedNodeId = "";
@@ -60,6 +64,10 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
         this.systemInfoCollector = systemInfoCollector;
         this.logicalClock = logicalClock;
         this.assignedNodeId = systemInfoCollector.currentNodeId();
+    }
+
+    public void setTaskMessageHandler(Consumer<Message> handler) {
+        this.taskMessageHandler = handler;
     }
 
     public void addSessionListener(AgentSessionListener listener) {
@@ -184,6 +192,9 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
         switch (message) {
             case RegisterAckMessage ack -> handleRegisterAck(ack);
             case HeartbeatAckMessage hbAck -> LOG.fine(() -> "Received HeartbeatAck (epoch=" + hbAck.sessionEpoch() + ")");
+            case RunTaskMessage runTask -> dispatchTaskMessage(runTask);
+            case CancelTaskMessage cancelTask -> dispatchTaskMessage(cancelTask);
+            case TaskResultAckMessage resultAck -> dispatchTaskMessage(resultAck);
             case DisconnectMessage disc -> {
                 LOG.info(() -> "Server requested disconnect: " + disc.reason());
                 connection.close();
@@ -196,7 +207,29 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
                 }
                 connection.close();
             }
-            default -> LOG.fine(() -> "Received server message: " + message.getClass().getSimpleName());
+            default -> LOG.fine(() -> "Received unhandled server message: " + message.getClass().getSimpleName());
+        }
+    }
+
+    private void dispatchTaskMessage(Message message) {
+        if (!registered.get()) {
+            LOG.warning(() -> "Ignored " + message.getClass().getSimpleName() + " before registration completed");
+            return;
+        }
+        if (message.sessionEpoch() != this.sessionEpoch) {
+            LOG.warning(() -> String.format(
+                    "Ignored %s with stale epoch=%d (active epoch=%d)",
+                    message.getClass().getSimpleName(),
+                    message.sessionEpoch(),
+                    this.sessionEpoch
+            ));
+            return;
+        }
+        Consumer<Message> handler = this.taskMessageHandler;
+        if (handler != null) {
+            handler.accept(message);
+        } else {
+            LOG.warning(() -> "No taskMessageHandler configured for " + message.getClass().getSimpleName());
         }
     }
 
