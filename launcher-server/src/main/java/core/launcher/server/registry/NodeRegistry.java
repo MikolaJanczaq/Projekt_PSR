@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -45,7 +46,11 @@ public final class NodeRegistry {
         listeners.remove(listener);
     }
 
-    public RegistrationOutcome register(RegisterMessage message, ClientSession session) {
+    public RegistrationOutcome register(
+            RegisterMessage message,
+            ClientSession session,
+            BiConsumer<String, Long> onBeforePublishAck
+    ) {
         String expectedToken = config.authToken();
         if (expectedToken != null && !expectedToken.isBlank()) {
             String providedToken = message.authToken() == null ? "" : message.authToken();
@@ -91,11 +96,26 @@ public final class NodeRegistry {
         NodeEntry entry = nodesById.compute(assignedId, (id, existing) -> {
             if (existing == null) {
                 NodeEntry created = new NodeEntry(id, normalizedInfo, session, now);
-                assignedEpochHolder[0] = created.sessionEpoch();
+                long epoch = created.sessionEpoch();
+                assignedEpochHolder[0] = epoch;
                 isReconnectHolder[0] = false;
+                session.bindNode(id, epoch);
+                if (onBeforePublishAck != null) {
+                    onBeforePublishAck.accept(id, epoch);
+                }
                 return created;
             } else {
-                supersededSessionHolder[0] = existing.onReRegistered(normalizedInfo, session, now);
+                supersededSessionHolder[0] = existing.onReRegistered(
+                        normalizedInfo,
+                        session,
+                        now,
+                        newEpoch -> {
+                            session.bindNode(id, newEpoch);
+                            if (onBeforePublishAck != null) {
+                                onBeforePublishAck.accept(id, newEpoch);
+                            }
+                        }
+                );
                 assignedEpochHolder[0] = existing.sessionEpoch();
                 isReconnectHolder[0] = true;
                 return existing;
@@ -108,7 +128,6 @@ public final class NodeRegistry {
 
         long assignedEpoch = assignedEpochHolder[0];
         boolean isReconnect = isReconnectHolder[0];
-        session.bindNode(assignedId, assignedEpoch);
 
         if (isReconnect) {
             LOG.info(() -> String.format(

@@ -6,6 +6,9 @@ import core.launcher.common.util.LamportClock;
 import core.launcher.server.net.TcpAcceptor;
 import core.launcher.server.registry.HeartbeatMonitor;
 import core.launcher.server.registry.NodeRegistry;
+import core.launcher.server.results.ResultStore;
+import core.launcher.server.tasks.TaskManager;
+import core.launcher.server.tasks.TaskRepository;
 
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
@@ -40,8 +43,24 @@ public final class ServerMain {
 
         LamportClock logicalClock = new LamportClock();
         NodeRegistry nodeRegistry = new NodeRegistry(config);
+        TaskRepository taskRepository = new TaskRepository();
+        ResultStore resultStore = new ResultStore(config.resultsDir());
+        TaskManager taskManager = new TaskManager(
+                config,
+                nodeRegistry,
+                taskRepository,
+                resultStore,
+                logicalClock
+        );
+        nodeRegistry.addListener(taskManager);
+
         HeartbeatMonitor heartbeatMonitor = new HeartbeatMonitor(config, nodeRegistry);
-        TcpAcceptor acceptor = new TcpAcceptor(config, nodeRegistry, logicalClock);
+        TcpAcceptor acceptor = new TcpAcceptor(
+                config,
+                nodeRegistry,
+                logicalClock,
+                taskManager::handleAgentMessage
+        );
         CountDownLatch shutdownLatch = new CountDownLatch(1);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

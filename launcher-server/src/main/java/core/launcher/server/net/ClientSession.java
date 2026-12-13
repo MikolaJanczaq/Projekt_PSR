@@ -18,12 +18,13 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.net.Socket;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 /**
  * Server-side session handler for a single connected execution node (agent).
- * Processes incoming registration, heartbeat, and lifecycle messages from the agent.
+ * Processes incoming registration, heartbeat, disconnect, and task lifecycle messages.
  */
 public final class ClientSession implements ConnectionListener, Closeable {
 
@@ -33,6 +34,7 @@ public final class ClientSession implements ConnectionListener, Closeable {
     private final ServerConfig config;
     private final NodeRegistry nodeRegistry;
     private final LamportClock logicalClock;
+    private final BiConsumer<ClientSession, Message> taskMessageHandler;
     private final Consumer<ClientSession> onClosedCallback;
     private final AtomicBoolean gracefulDisconnect = new AtomicBoolean(false);
 
@@ -45,11 +47,13 @@ public final class ClientSession implements ConnectionListener, Closeable {
             ServerConfig config,
             NodeRegistry nodeRegistry,
             LamportClock logicalClock,
+            BiConsumer<ClientSession, Message> taskMessageHandler,
             Consumer<ClientSession> onClosedCallback
     ) throws IOException {
         this.config = config;
         this.nodeRegistry = nodeRegistry;
         this.logicalClock = logicalClock;
+        this.taskMessageHandler = taskMessageHandler;
         this.onClosedCallback = onClosedCallback;
         this.connection = new TcpConnection(socket, this);
     }
@@ -137,26 +141,33 @@ public final class ClientSession implements ConnectionListener, Closeable {
                     ));
                     return;
                 }
-                LOG.fine(() -> "Received task protocol message: " + message.getClass().getSimpleName()
-                        + " from node=" + nodeId);
+                if (taskMessageHandler != null) {
+                    taskMessageHandler.accept(this, message);
+                } else {
+                    LOG.fine(() -> "Received task protocol message without handler: "
+                            + message.getClass().getSimpleName() + " from node=" + nodeId);
+                }
             }
         }
     }
 
     private void handleRegister(RegisterMessage registerMsg) {
-        NodeRegistry.RegistrationOutcome outcome = nodeRegistry.register(registerMsg, this);
+        NodeRegistry.RegistrationOutcome outcome = nodeRegistry.register(
+                registerMsg,
+                this,
+                (assignedNodeId, assignedEpoch) -> {
+                    RegisterAckMessage ack = RegisterAckMessage.create(
+                            assignedNodeId,
+                            assignedEpoch,
+                            config.heartbeatIntervalMs(),
+                            logicalClock.tick()
+                    );
+                    connection.send(ack);
+                }
+        );
         if (!outcome.accepted()) {
             sendErrorAndClose(outcome.errorCode(), outcome.errorDetails(), registerMsg);
-            return;
         }
-
-        RegisterAckMessage ack = RegisterAckMessage.create(
-                outcome.entry().nodeId(),
-                outcome.assignedEpoch(),
-                config.heartbeatIntervalMs(),
-                logicalClock.tick()
-        );
-        connection.send(ack);
     }
 
     private void handleHeartbeat(HeartbeatMessage heartbeatMsg) {

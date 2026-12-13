@@ -6,6 +6,7 @@ import core.launcher.common.protocol.Message;
 import core.launcher.server.net.ClientSession;
 
 import java.util.List;
+import java.util.function.LongConsumer;
 
 /**
  * Thread-safe server-side representation of a registered execution node (agent).
@@ -48,13 +49,23 @@ public final class NodeEntry {
 
     /**
      * Updates this node entry for a newly re-registered session, increments sessionEpoch,
+     * invokes {@code onBeforeActivate} with the new epoch before exposing the session as ACTIVE
+     * (so RegisterAckMessage is enqueued strictly ahead of any subsequent RunTaskMessage),
      * and returns the previous session (if any) so the caller can close it outside lock scope.
      */
-    public synchronized ClientSession onReRegistered(NodeInfo updatedInfo, ClientSession newSession, long nowMs) {
+    public synchronized ClientSession onReRegistered(
+            NodeInfo updatedInfo,
+            ClientSession newSession,
+            long nowMs,
+            LongConsumer onBeforeActivate
+    ) {
         ClientSession previousSession = this.activeSession;
+        this.sessionEpoch++;
+        if (onBeforeActivate != null) {
+            onBeforeActivate.accept(this.sessionEpoch);
+        }
         this.activeSession = newSession;
         this.nodeInfo = updatedInfo.withNodeId(nodeId);
-        this.sessionEpoch++;
         this.status = NodeStatus.ACTIVE;
         this.registeredAtEpochMs = nowMs;
         this.lastHeartbeatEpochMs = nowMs;

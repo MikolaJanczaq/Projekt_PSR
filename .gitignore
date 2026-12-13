@@ -36,9 +36,9 @@ out/
 .vscode/
 
 # Runtime artifacts & local state
-logs/
-results/
-data/
+/logs/
+/results/
+/data/
 .agent-id
 
 # OS

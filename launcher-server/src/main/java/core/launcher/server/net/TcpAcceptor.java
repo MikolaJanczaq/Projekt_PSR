@@ -1,5 +1,6 @@
 package core.launcher.server.net;
 
+import core.launcher.common.protocol.Message;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
 import core.launcher.server.ServerConfig;
@@ -14,6 +15,7 @@ import java.net.SocketException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -28,16 +30,23 @@ public final class TcpAcceptor implements Closeable {
     private final ServerConfig config;
     private final NodeRegistry nodeRegistry;
     private final LamportClock logicalClock;
+    private final BiConsumer<ClientSession, Message> taskMessageHandler;
     private final Set<ClientSession> activeSessions = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     private ServerSocket serverSocket;
     private Thread acceptorThread;
 
-    public TcpAcceptor(ServerConfig config, NodeRegistry nodeRegistry, LamportClock logicalClock) {
+    public TcpAcceptor(
+            ServerConfig config,
+            NodeRegistry nodeRegistry,
+            LamportClock logicalClock,
+            BiConsumer<ClientSession, Message> taskMessageHandler
+    ) {
         this.config = config;
         this.nodeRegistry = nodeRegistry;
         this.logicalClock = logicalClock;
+        this.taskMessageHandler = taskMessageHandler;
     }
 
     public void start() throws IOException {
@@ -66,6 +75,7 @@ public final class TcpAcceptor implements Closeable {
                             config,
                             nodeRegistry,
                             logicalClock,
+                            taskMessageHandler,
                             activeSessions::remove
                     );
                     activeSessions.add(session);
