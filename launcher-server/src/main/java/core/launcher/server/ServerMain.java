@@ -3,6 +3,7 @@ package core.launcher.server;
 import core.launcher.common.config.CliArgs;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
+import core.launcher.server.console.OperatorConsole;
 import core.launcher.server.net.TcpAcceptor;
 import core.launcher.server.registry.HeartbeatMonitor;
 import core.launcher.server.registry.NodeRegistry;
@@ -12,6 +13,7 @@ import core.launcher.server.tasks.TaskRepository;
 
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -28,17 +30,18 @@ public final class ServerMain {
         }
 
         ServerConfig config = ServerConfig.load(args);
-        AppLogger.configure(config.logLevel());
+        configureLogging(config);
         Logger log = AppLogger.getLogger(ServerMain.class);
 
         log.info(() -> String.format(
-                "Starting PSR Launcher Server (bind=%s:%d, heartbeat=%dms, suspected=%dms, offline=%dms, resultsDir=%s)",
+                "Starting PSR Launcher Server (bind=%s:%d, heartbeat=%dms, suspected=%dms, offline=%dms, resultsDir=%s, console=%s)",
                 config.bindHost(),
                 config.port(),
                 config.heartbeatIntervalMs(),
                 config.suspectedTimeoutMs(),
                 config.offlineTimeoutMs(),
-                config.resultsDir()
+                config.resultsDir(),
+                config.consoleEnabled()
         ));
 
         LamportClock logicalClock = new LamportClock();
@@ -61,28 +64,66 @@ public final class ServerMain {
                 logicalClock,
                 taskManager::handleAgentMessage
         );
-        CountDownLatch shutdownLatch = new CountDownLatch(1);
 
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            log.info("Shutdown signal received, stopping server...");
+        CountDownLatch shutdownLatch = new CountDownLatch(1);
+        AtomicBoolean shuttingDown = new AtomicBoolean(false);
+        OperatorConsole[] consoleRef = new OperatorConsole[1];
+
+        Runnable shutdownAction = () -> {
+            if (!shuttingDown.compareAndSet(false, true)) {
+                return;
+            }
+            log.info("Shutting down server...");
+            if (consoleRef[0] != null) {
+                consoleRef[0].stop();
+            }
             heartbeatMonitor.close();
             acceptor.close();
             shutdownLatch.countDown();
-        }, "server-shutdown-hook"));
+            log.info("Server stopped cleanly.");
+        };
+
+        Runtime.getRuntime().addShutdownHook(new Thread(shutdownAction, "server-shutdown-hook"));
 
         try {
             heartbeatMonitor.start();
             acceptor.start();
-            log.info("Server is ready and waiting for agent connections (press Ctrl+C to stop).");
-            shutdownLatch.await();
+
+            if (config.consoleEnabled()) {
+                OperatorConsole console = new OperatorConsole(
+                        config,
+                        nodeRegistry,
+                        taskRepository,
+                        taskManager,
+                        shutdownAction
+                );
+                consoleRef[0] = console;
+                nodeRegistry.addListener(console);
+                taskManager.addListener(console);
+                console.run();
+            } else {
+                log.info("Server is ready in headless mode and waiting for agent connections (press Ctrl+C to stop).");
+                shutdownLatch.await();
+            }
         } catch (IOException e) {
             log.log(Level.SEVERE, "Failed to start TCP Acceptor on port " + config.port(), e);
+            System.err.println("ERROR: Failed to start TCP Acceptor on port " + config.port() + ": " + e.getMessage());
             System.exit(1);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            heartbeatMonitor.close();
-            acceptor.close();
+            shutdownAction.run();
+        }
+    }
+
+    private static void configureLogging(ServerConfig config) {
+        if (config.consoleEnabled()) {
+            boolean fileOk = AppLogger.configure(config.logLevel(), config.consoleLogLevel(), config.logFile());
+            if (!fileOk && config.logFile() != null) {
+                AppLogger.configure(config.logLevel());
+            }
+        } else {
+            AppLogger.configure(config.logLevel(), config.logLevel(), config.logFile());
         }
     }
 
@@ -96,6 +137,9 @@ public final class ServerMain {
                   --default-timeout <dur>     Default task execution timeout, e.g. 60s
                   --results-dir <dir>         Directory for storing task results (default: results)
                   --token <secret>            Optional shared authentication token for agents
+                  --log-file <file>           Path to server log file (default: logs/server.log)
+                  --console-log-level <lvl>   Console log threshold while CLI is active (default: ERROR)
+                  --no-console                Run server in headless mode without interactive CLI
                   --debug                     Enable verbose DEBUG logging
                   --help                      Display this help message
                 """);

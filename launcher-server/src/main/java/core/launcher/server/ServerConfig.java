@@ -16,7 +16,10 @@ public record ServerConfig(
         Path resultsDir,
         Path walFile,
         String authToken,
-        String logLevel
+        String logLevel,
+        Path logFile,
+        boolean consoleEnabled,
+        String consoleLogLevel
 ) {
 
     public static final int DEFAULT_PORT = 54321;
@@ -54,6 +57,10 @@ public record ServerConfig(
         String logLevel = cli.hasFlag("debug")
                 ? "DEBUG"
                 : cli.get("log-level", props, "server.log.level", "INFO");
+        String logFileStr = cli.get("log-file", props, "server.log.file", "logs/server.log");
+        boolean consoleEnabled = !cli.hasFlag("no-console")
+                && Boolean.parseBoolean(cli.get("console", props, "server.console.enabled", "true"));
+        String consoleLogLevel = cli.get("console-log-level", props, "server.console.log.level", "ERROR");
 
         return new ServerConfig(
                 host,
@@ -66,7 +73,10 @@ public record ServerConfig(
                 Path.of(resultsDirStr),
                 Path.of(walFileStr),
                 authToken,
-                logLevel
+                logLevel,
+                (logFileStr == null || logFileStr.isBlank()) ? null : Path.of(logFileStr),
+                consoleEnabled,
+                consoleLogLevel
         );
     }
 

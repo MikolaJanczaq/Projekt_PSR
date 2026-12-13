@@ -1,11 +1,16 @@
 package core.launcher.common.util;
 
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.logging.ConsoleHandler;
+import java.util.logging.FileHandler;
 import java.util.logging.Formatter;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -23,19 +28,56 @@ public final class AppLogger {
     }
 
     public static synchronized void configure(String levelName) {
-        Level targetLevel = parseLevel(levelName);
+        configure(levelName, levelName, null);
+    }
+
+    /**
+     * Configures logging with independent console and file thresholds.
+     *
+     * @param fileLevelName    level written to the log file (ignored when {@code logFile} is null)
+     * @param consoleLevelName level written to stderr; use "OFF" to silence the console completely
+     * @param logFile          optional log file path (appended, UTF-8); parent directories are created
+     * @return true if the log file handler was installed successfully
+     */
+    public static synchronized boolean configure(String fileLevelName, String consoleLevelName, Path logFile) {
+        Level consoleLevel = parseLevel(consoleLevelName);
+        Level fileLevel = parseLevel(fileLevelName);
         Logger root = Logger.getLogger("");
-        root.setLevel(targetLevel);
 
         for (Handler handler : root.getHandlers()) {
             root.removeHandler(handler);
+            handler.close();
         }
 
         ConsoleHandler consoleHandler = new ConsoleHandler();
-        consoleHandler.setLevel(targetLevel);
+        consoleHandler.setLevel(consoleLevel);
         consoleHandler.setFormatter(new SingleLineFormatter());
         root.addHandler(consoleHandler);
+
+        Level rootLevel = consoleLevel;
+        boolean fileInstalled = false;
+        if (logFile != null) {
+            try {
+                Path parent = logFile.toAbsolutePath().getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
+                FileHandler fileHandler = new FileHandler(logFile.toString(), true);
+                fileHandler.setEncoding(StandardCharsets.UTF_8.name());
+                fileHandler.setLevel(fileLevel);
+                fileHandler.setFormatter(new SingleLineFormatter());
+                root.addHandler(fileHandler);
+                fileInstalled = true;
+                if (fileLevel.intValue() < rootLevel.intValue()) {
+                    rootLevel = fileLevel;
+                }
+            } catch (IOException | SecurityException ex) {
+                System.err.println("WARNING: Could not open log file '" + logFile + "': " + ex.getMessage());
+            }
+        }
+        root.setLevel(rootLevel);
         initialized = true;
+        return fileInstalled;
     }
 
     public static Logger getLogger(Class<?> clazz) {
@@ -53,6 +95,7 @@ public final class AppLogger {
             case "DEBUG", "FINE", "FINER", "FINEST" -> Level.FINE;
             case "WARN", "WARNING" -> Level.WARNING;
             case "ERROR", "SEVERE" -> Level.SEVERE;
+            case "OFF", "NONE" -> Level.OFF;
             default -> Level.INFO;
         };
     }
