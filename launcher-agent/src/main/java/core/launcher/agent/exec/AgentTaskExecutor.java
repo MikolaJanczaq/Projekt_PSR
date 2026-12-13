@@ -10,6 +10,7 @@ import core.launcher.common.protocol.Message;
 import core.launcher.common.protocol.RunTaskMessage;
 import core.launcher.common.protocol.TaskAcceptedMessage;
 import core.launcher.common.protocol.TaskFinishedMessage;
+import core.launcher.common.protocol.TaskOutputChunkMessage;
 import core.launcher.common.protocol.TaskRejectedMessage;
 import core.launcher.common.protocol.TaskResultAckMessage;
 import core.launcher.common.protocol.TaskStartedMessage;
@@ -169,7 +170,18 @@ public final class AgentTaskExecutor implements AgentSessionListener, Closeable 
                                 logicalClock.tick()
                         ));
                     },
-                    null
+                    (streamType, chunk) -> {
+                        if (connectionManager.isRegistered() && chunk != null && !chunk.isEmpty()) {
+                            connectionManager.send(TaskOutputChunkMessage.create(
+                                    connectionManager.assignedNodeId(),
+                                    connectionManager.sessionEpoch(),
+                                    taskId,
+                                    streamType,
+                                    chunk,
+                                    logicalClock.tick()
+                            ));
+                        }
+                    }
             );
 
             LOG.info(() -> String.format(

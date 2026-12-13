@@ -1,8 +1,10 @@
 package core.launcher.server.console;
 
 import core.launcher.common.model.NodeInfo;
+import core.launcher.common.model.OutputStreamType;
 import core.launcher.common.model.TaskResult;
 import core.launcher.common.model.TaskSpec;
+import core.launcher.common.protocol.TaskOutputChunkMessage;
 import core.launcher.server.ServerConfig;
 import core.launcher.server.registry.NodeEntry;
 import core.launcher.server.registry.NodeEventListener;
@@ -24,6 +26,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -47,6 +51,8 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
 
     private final Object outputLock = new Object();
     private final AtomicBoolean eventsEnabled = new AtomicBoolean(true);
+    private final AtomicBoolean streamAllEnabled = new AtomicBoolean(false);
+    private final Set<String> streamedTaskIds = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile boolean waitingForInput = false;
 
@@ -139,6 +145,14 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
         eventsEnabled.set(enabled);
     }
 
+    public boolean isStreamAllEnabled() {
+        return streamAllEnabled.get();
+    }
+
+    public void setStreamAllEnabled(boolean enabled) {
+        streamAllEnabled.set(enabled);
+    }
+
     /**
      * Parses and executes a single CLI command line.
      *
@@ -193,6 +207,10 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
                     handleEvents(args);
                     yield true;
                 }
+                case "stream" -> {
+                    handleStream(args);
+                    yield true;
+                }
                 case "exit", "quit" -> {
                     println("Shutting down server...");
                     yield false;
@@ -236,12 +254,12 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
                       Show this command reference.
                   nodes
                       List all registered execution nodes with status, slots, CPU, and heartbeat age.
-                  run <node|n1,n2|all|auto> [--timeout 30s] [--shell] [--cwd <dir>] [--env K=V] <cmd> [args...]
+                  run <node|n1,n2|all|auto> [--timeout 30s] [--shell] [--stream] [--cwd <dir>] [--env K=V] <cmd> [args...]
                       Submit a task to a specific node, comma-separated list, all ACTIVE nodes, or least-loaded ('auto').
                       Examples:
                         run node-1 java -version
                         run all --shell --timeout 10s "echo hello && hostname"
-                        run auto --shell "ping -n 3 127.0.0.1"
+                        run auto --shell --stream "ping -n 3 127.0.0.1"
                   tasks [--node <nodeId>] [--status <STATUS>]
                       List tasks, optionally filtered by node ID and/or status.
                   task <taskId>
@@ -254,6 +272,8 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
                       Save a single task result or all task results to the results directory.
                   events [on|off]
                       Show or toggle asynchronous real-time [EVENT] notifications.
+                  stream [on|off|<taskId>]
+                      Show or toggle live stdout/stderr streaming for running tasks.
                   exit | quit
                       Gracefully disconnect all agents and shut down the server.""");
     }
@@ -316,10 +336,14 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
               .append(" (").append(outcome.tasks().size()).append(" tasks):").append(System.lineSeparator());
         }
         for (TaskEntry task : outcome.tasks()) {
-            sb.append(String.format("  %s -> %s [%s]%n",
+            if (parsed.streamOutput()) {
+                streamedTaskIds.add(task.taskId());
+            }
+            sb.append(String.format("  %s -> %s [%s]%s%n",
                     task.taskId(),
                     task.nodeId(),
-                    task.status()));
+                    task.status(),
+                    parsed.streamOutput() ? " (streaming)" : ""));
         }
         printBlock(sb.toString());
     }
@@ -511,6 +535,35 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
         }
     }
 
+    private void handleStream(List<String> args) {
+        if (args.isEmpty()) {
+            if (streamAllEnabled.get()) {
+                println("Live output streaming is currently ON (all tasks).");
+            } else if (!streamedTaskIds.isEmpty()) {
+                println("Live output streaming is ON for task(s): " + String.join(", ", streamedTaskIds));
+            } else {
+                println("Live output streaming is currently OFF.");
+            }
+            return;
+        }
+        if (args.size() != 1) {
+            throw new IllegalArgumentException("Usage: stream [on|off|<taskId>]");
+        }
+        String arg = args.get(0);
+        if ("on".equalsIgnoreCase(arg)) {
+            streamAllEnabled.set(true);
+            println("Live output streaming enabled for all tasks.");
+        } else if ("off".equalsIgnoreCase(arg)) {
+            streamAllEnabled.set(false);
+            streamedTaskIds.clear();
+            println("Live output streaming disabled.");
+        } else {
+            TaskEntry task = requireTask(arg);
+            streamedTaskIds.add(task.taskId());
+            println("Live output streaming enabled for task " + task.taskId() + ".");
+        }
+    }
+
     // --- NodeEventListener callbacks ---
 
     @Override
@@ -560,6 +613,7 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
 
     @Override
     public void onTaskFinished(TaskEntry entry) {
+        streamedTaskIds.remove(entry.taskId());
         TaskResult result = entry.result();
         String exitInfo = (result != null && result.exitCode() != null)
                 ? ", exitCode=" + result.exitCode()
@@ -570,6 +624,39 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
                 entry.status(),
                 exitInfo,
                 TableFormatter.formatDuration(entry.durationMs())));
+    }
+
+    @Override
+    public void onTaskOutputChunk(TaskEntry entry, TaskOutputChunkMessage chunk) {
+        if (!streamAllEnabled.get() && !streamedTaskIds.contains(entry.taskId())) {
+            return;
+        }
+        String text = chunk.chunk();
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        String tag = (chunk.streamType() == OutputStreamType.STDERR ? "ERR" : "OUT");
+        String prefix = String.format("[%s %s@%s] ", tag, entry.taskId(), entry.nodeId());
+        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = normalized.split("\n", -1);
+
+        synchronized (outputLock) {
+            if (waitingForInput) {
+                out.println();
+            }
+            for (int i = 0; i < lines.length; i++) {
+                // Skip trailing empty element created by split when chunk ends with '\n'
+                if (i == lines.length - 1 && lines[i].isEmpty()) {
+                    continue;
+                }
+                out.print(prefix);
+                out.println(lines[i]);
+            }
+            if (waitingForInput) {
+                out.print(PROMPT);
+            }
+            out.flush();
+        }
     }
 
     @Override

@@ -2,12 +2,15 @@ package core.launcher.agent;
 
 import core.launcher.agent.exec.AgentTaskExecutor;
 import core.launcher.agent.net.HeartbeatSender;
+import core.launcher.agent.net.MulticastDiscoveryClient;
 import core.launcher.agent.net.ServerConnectionManager;
 import core.launcher.agent.net.SystemInfoCollector;
 import core.launcher.common.config.CliArgs;
+import core.launcher.common.net.DiscoveryProtocol;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
 
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.logging.Logger;
 
@@ -27,28 +30,44 @@ public final class AgentMain {
         AppLogger.configure(config.logLevel());
         Logger log = AppLogger.getLogger(AgentMain.class);
 
+        if (config.discoveryEnabled()) {
+            Optional<DiscoveryProtocol.DiscoveredServer> discovered = MulticastDiscoveryClient.discover(
+                    config.discoveryGroup(),
+                    config.discoveryPort(),
+                    config.discoveryTimeoutMs()
+            );
+            if (discovered.isPresent()) {
+                DiscoveryProtocol.DiscoveredServer server = discovered.get();
+                config = config.withServerEndpoint(server.host(), server.port());
+            } else {
+                log.warning("Falling back to configured server endpoint "
+                        + config.serverHost() + ":" + config.serverPort());
+            }
+        }
+
+        final AgentConfig effectiveConfig = config;
         log.info(() -> String.format(
                 "Starting PSR Launcher Agent (server=%s:%d, name=%s, maxTasks=%d)",
-                config.serverHost(),
-                config.serverPort(),
-                config.nodeName(),
-                config.maxConcurrentTasks()
+                effectiveConfig.serverHost(),
+                effectiveConfig.serverPort(),
+                effectiveConfig.nodeName(),
+                effectiveConfig.maxConcurrentTasks()
         ));
 
         LamportClock logicalClock = new LamportClock();
-        SystemInfoCollector systemInfoCollector = new SystemInfoCollector(config);
+        SystemInfoCollector systemInfoCollector = new SystemInfoCollector(effectiveConfig);
         ServerConnectionManager connectionManager = new ServerConnectionManager(
-                config,
+                effectiveConfig,
                 systemInfoCollector,
                 logicalClock
         );
         AgentTaskExecutor taskExecutor = new AgentTaskExecutor(
-                config,
+                effectiveConfig,
                 connectionManager,
                 logicalClock
         );
         HeartbeatSender heartbeatSender = new HeartbeatSender(
-                config,
+                effectiveConfig,
                 connectionManager,
                 systemInfoCollector,
                 logicalClock,
@@ -94,6 +113,10 @@ public final class AgentMain {
                   --max-tasks <N>             Maximum number of concurrent tasks (default: 4)
                   --charset <encoding>        Process output character encoding (e.g. CP852, UTF-8)
                   --token <secret>            Shared authentication token
+                  --discover                  Auto-discover server via UDP multicast on LAN
+                  --discovery-group <ip>      UDP multicast group (default: 239.255.42.42)
+                  --discovery-port <port>     UDP multicast port (default: 54322)
+                  --discovery-timeout <dur>   Discovery timeout (default: 5s)
                   --debug                     Enable verbose DEBUG logging
                   --help                      Display this help message
                 """);

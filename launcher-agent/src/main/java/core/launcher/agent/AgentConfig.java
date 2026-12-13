@@ -1,6 +1,7 @@
 package core.launcher.agent;
 
 import core.launcher.common.config.CliArgs;
+import core.launcher.common.net.DiscoveryProtocol;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -21,8 +22,67 @@ public record AgentConfig(
         String processCharset,
         String authToken,
         Set<String> allowedCommands,
-        String logLevel
+        String logLevel,
+        boolean discoveryEnabled,
+        String discoveryGroup,
+        int discoveryPort,
+        long discoveryTimeoutMs
 ) {
+
+    /**
+     * Convenience constructor defaulting UDP multicast discovery to disabled.
+     */
+    public AgentConfig(
+            String serverHost,
+            int serverPort,
+            String nodeId,
+            String nodeName,
+            int maxConcurrentTasks,
+            long reconnectInitialDelayMs,
+            long reconnectMaxDelayMs,
+            String processCharset,
+            String authToken,
+            Set<String> allowedCommands,
+            String logLevel
+    ) {
+        this(
+                serverHost,
+                serverPort,
+                nodeId,
+                nodeName,
+                maxConcurrentTasks,
+                reconnectInitialDelayMs,
+                reconnectMaxDelayMs,
+                processCharset,
+                authToken,
+                allowedCommands,
+                logLevel,
+                false,
+                DiscoveryProtocol.DEFAULT_MULTICAST_GROUP,
+                DiscoveryProtocol.DEFAULT_MULTICAST_PORT,
+                DiscoveryProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS
+        );
+    }
+
+    public AgentConfig withServerEndpoint(String newHost, int newPort) {
+        return new AgentConfig(
+                newHost,
+                newPort,
+                nodeId,
+                nodeName,
+                maxConcurrentTasks,
+                reconnectInitialDelayMs,
+                reconnectMaxDelayMs,
+                processCharset,
+                authToken,
+                allowedCommands,
+                logLevel,
+                discoveryEnabled,
+                discoveryGroup,
+                discoveryPort,
+                discoveryTimeoutMs
+        );
+    }
 
     public AgentConfig {
         if (serverHost == null || serverHost.isBlank()) {
@@ -76,6 +136,15 @@ public record AgentConfig(
                 ? "DEBUG"
                 : cli.get("log-level", props, "agent.log.level", "INFO");
 
+        boolean discoveryEnabled = cli.hasFlag("discover")
+                || Boolean.parseBoolean(cli.get("discovery", props, "agent.discovery.enabled", "false"));
+        String discoveryGroup = cli.get("discovery-group", props, "agent.discovery.group",
+                DiscoveryProtocol.DEFAULT_MULTICAST_GROUP);
+        int discoveryPort = cli.getInt("discovery-port", props, "agent.discovery.port",
+                DiscoveryProtocol.DEFAULT_MULTICAST_PORT);
+        long discoveryTimeoutMs = cli.getDurationMs("discovery-timeout", props, "agent.discovery.timeout.ms",
+                DiscoveryProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS);
+
         return new AgentConfig(
                 host,
                 port,
@@ -87,7 +156,11 @@ public record AgentConfig(
                 charset,
                 authToken,
                 allowedCommands,
-                logLevel
+                logLevel,
+                discoveryEnabled,
+                discoveryGroup,
+                discoveryPort,
+                discoveryTimeoutMs
         );
     }
 

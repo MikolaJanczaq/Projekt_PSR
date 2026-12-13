@@ -53,12 +53,13 @@ class CommandParserTest {
     @Test
     void parsesRunCommandOptionsAndArgs() {
         List<String> tokens = CommandParser.tokenize(
-                "all --timeout=15s --shell --cwd /tmp --env MODE=fast --env DEBUG=1 echo hello world");
+                "all --timeout=15s --shell --stream --cwd /tmp --env MODE=fast --env DEBUG=1 echo hello world");
         CommandParser.ParsedRunCommand parsed = CommandParser.parseRunArguments(tokens);
 
         assertEquals("all", parsed.targetExpression());
         assertEquals(15_000L, parsed.timeoutMsOverride());
         assertTrue(parsed.useShell());
+        assertTrue(parsed.streamOutput());
         assertEquals("/tmp", parsed.workingDir());
         assertEquals("fast", parsed.env().get("MODE"));
         assertEquals("1", parsed.env().get("DEBUG"));
@@ -117,6 +118,10 @@ class CommandParserTest {
         assertFalse(console.isEventsEnabled());
         assertTrue(console.executeLine("events on"));
         assertTrue(console.isEventsEnabled());
+        assertTrue(console.executeLine("stream on"));
+        assertTrue(console.isStreamAllEnabled());
+        assertTrue(console.executeLine("stream off"));
+        assertFalse(console.isStreamAllEnabled());
         assertTrue(console.executeLine("unknown-cmd"));
         assertTrue(console.executeLine("task task-999"));
         assertTrue(console.executeLine("run node-1 \"unclosed"));

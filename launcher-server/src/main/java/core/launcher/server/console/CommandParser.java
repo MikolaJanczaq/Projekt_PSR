@@ -111,6 +111,7 @@ public final class CommandParser {
 
         Long timeoutMs = null;
         boolean useShell = false;
+        boolean streamOutput = false;
         String workingDir = null;
         Map<String, String> env = new LinkedHashMap<>();
 
@@ -127,6 +128,9 @@ public final class CommandParser {
 
             if ("--shell".equalsIgnoreCase(token)) {
                 useShell = true;
+                idx++;
+            } else if ("--stream".equalsIgnoreCase(token)) {
+                streamOutput = true;
                 idx++;
             } else if ("--timeout".equalsIgnoreCase(token)) {
                 if (idx + 1 >= args.size()) {
@@ -180,6 +184,7 @@ public final class CommandParser {
                 command,
                 commandArgs,
                 useShell,
+                streamOutput,
                 workingDir,
                 Collections.unmodifiableMap(env),
                 timeoutMs
@@ -257,6 +262,7 @@ public final class CommandParser {
             String command,
             List<String> commandArgs,
             boolean useShell,
+            boolean streamOutput,
             String workingDir,
             Map<String, String> env,
             Long timeoutMsOverride

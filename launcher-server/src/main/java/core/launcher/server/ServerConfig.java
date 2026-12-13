@@ -1,6 +1,7 @@
 package core.launcher.server;
 
 import core.launcher.common.config.CliArgs;
+import core.launcher.common.net.DiscoveryProtocol;
 
 import java.nio.file.Path;
 import java.util.Properties;
@@ -19,10 +20,53 @@ public record ServerConfig(
         String logLevel,
         Path logFile,
         boolean consoleEnabled,
-        String consoleLogLevel
+        String consoleLogLevel,
+        boolean discoveryEnabled,
+        String discoveryGroup,
+        int discoveryPort
 ) {
 
     public static final int DEFAULT_PORT = 54321;
+
+    /**
+     * Convenience constructor defaulting UDP multicast discovery to disabled (useful for unit tests).
+     */
+    public ServerConfig(
+            String bindHost,
+            int port,
+            long heartbeatIntervalMs,
+            int suspectedMultiplier,
+            int offlineMultiplier,
+            long defaultTaskTimeoutMs,
+            int maxOutputBytes,
+            Path resultsDir,
+            Path walFile,
+            String authToken,
+            String logLevel,
+            Path logFile,
+            boolean consoleEnabled,
+            String consoleLogLevel
+    ) {
+        this(
+                bindHost,
+                port,
+                heartbeatIntervalMs,
+                suspectedMultiplier,
+                offlineMultiplier,
+                defaultTaskTimeoutMs,
+                maxOutputBytes,
+                resultsDir,
+                walFile,
+                authToken,
+                logLevel,
+                logFile,
+                consoleEnabled,
+                consoleLogLevel,
+                false,
+                DiscoveryProtocol.DEFAULT_MULTICAST_GROUP,
+                DiscoveryProtocol.DEFAULT_MULTICAST_PORT
+        );
+    }
 
     public ServerConfig {
         if (port <= 0 || port > 65535) {
@@ -61,6 +105,12 @@ public record ServerConfig(
         boolean consoleEnabled = !cli.hasFlag("no-console")
                 && Boolean.parseBoolean(cli.get("console", props, "server.console.enabled", "true"));
         String consoleLogLevel = cli.get("console-log-level", props, "server.console.log.level", "ERROR");
+        boolean discoveryEnabled = !cli.hasFlag("no-discovery")
+                && Boolean.parseBoolean(cli.get("discovery", props, "server.discovery.enabled", "true"));
+        String discoveryGroup = cli.get("discovery-group", props, "server.discovery.group",
+                DiscoveryProtocol.DEFAULT_MULTICAST_GROUP);
+        int discoveryPort = cli.getInt("discovery-port", props, "server.discovery.port",
+                DiscoveryProtocol.DEFAULT_MULTICAST_PORT);
 
         return new ServerConfig(
                 host,
@@ -76,7 +126,10 @@ public record ServerConfig(
                 logLevel,
                 (logFileStr == null || logFileStr.isBlank()) ? null : Path.of(logFileStr),
                 consoleEnabled,
-                consoleLogLevel
+                consoleLogLevel,
+                discoveryEnabled,
+                discoveryGroup,
+                discoveryPort
         );
     }
 

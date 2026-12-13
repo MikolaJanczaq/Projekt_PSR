@@ -4,6 +4,7 @@ import core.launcher.common.config.CliArgs;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
 import core.launcher.server.console.OperatorConsole;
+import core.launcher.server.net.MulticastBeacon;
 import core.launcher.server.net.TcpAcceptor;
 import core.launcher.server.registry.HeartbeatMonitor;
 import core.launcher.server.registry.NodeRegistry;
@@ -64,6 +65,7 @@ public final class ServerMain {
                 logicalClock,
                 taskManager::handleAgentMessage
         );
+        MulticastBeacon multicastBeacon = config.discoveryEnabled() ? new MulticastBeacon(config) : null;
 
         CountDownLatch shutdownLatch = new CountDownLatch(1);
         AtomicBoolean shuttingDown = new AtomicBoolean(false);
@@ -77,6 +79,9 @@ public final class ServerMain {
             if (consoleRef[0] != null) {
                 consoleRef[0].stop();
             }
+            if (multicastBeacon != null) {
+                multicastBeacon.close();
+            }
             heartbeatMonitor.close();
             acceptor.close();
             shutdownLatch.countDown();
@@ -88,6 +93,9 @@ public final class ServerMain {
         try {
             heartbeatMonitor.start();
             acceptor.start();
+            if (multicastBeacon != null) {
+                multicastBeacon.start();
+            }
 
             if (config.consoleEnabled()) {
                 OperatorConsole console = new OperatorConsole(
@@ -140,6 +148,9 @@ public final class ServerMain {
                   --log-file <file>           Path to server log file (default: logs/server.log)
                   --console-log-level <lvl>   Console log threshold while CLI is active (default: ERROR)
                   --no-console                Run server in headless mode without interactive CLI
+                  --no-discovery              Disable UDP multicast LAN discovery beacon
+                  --discovery-group <ip>      UDP multicast group (default: 239.255.42.42)
+                  --discovery-port <port>     UDP multicast port (default: 54322)
                   --debug                     Enable verbose DEBUG logging
                   --help                      Display this help message
                 """);
