@@ -19,6 +19,11 @@
             <groupId>core.launcher</groupId>
             <artifactId>launcher-common</artifactId>
         </dependency>
+        <dependency>
+            <groupId>core.launcher</groupId>
+            <artifactId>launcher-server</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
