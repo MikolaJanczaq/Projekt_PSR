@@ -73,6 +73,19 @@ public final class CliArgs {
         }
     }
 
+    public long getLong(String cliKey, Properties props, String propKey, long defaultValue) {
+        String raw = get(cliKey, props, propKey, null);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "Invalid long value for '" + cliKey + "/" + propKey + "': " + raw, e);
+        }
+    }
+
     public long getDurationMs(String cliKey, Properties props, String propKey, long defaultValueMs) {
         String raw = get(cliKey, props, propKey, null);
         if (raw == null || raw.isBlank()) {

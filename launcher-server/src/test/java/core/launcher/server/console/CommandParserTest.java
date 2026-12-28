@@ -53,13 +53,14 @@ class CommandParserTest {
     @Test
     void parsesRunCommandOptionsAndArgs() {
         List<String> tokens = CommandParser.tokenize(
-                "all --timeout=15s --shell --stream --cwd /tmp --env MODE=fast --env DEBUG=1 echo hello world");
+                "all --timeout=15s --shell --stream --file scripts/PrimeWorker.java --file=data/input.txt --cwd /tmp --env MODE=fast --env DEBUG=1 echo hello world");
         CommandParser.ParsedRunCommand parsed = CommandParser.parseRunArguments(tokens);
 
         assertEquals("all", parsed.targetExpression());
         assertEquals(15_000L, parsed.timeoutMsOverride());
         assertTrue(parsed.useShell());
         assertTrue(parsed.streamOutput());
+        assertEquals(List.of(Path.of("scripts/PrimeWorker.java"), Path.of("data/input.txt")), parsed.files());
         assertEquals("/tmp", parsed.workingDir());
         assertEquals("fast", parsed.env().get("MODE"));
         assertEquals("1", parsed.env().get("DEBUG"));
@@ -75,6 +76,10 @@ class CommandParserTest {
                 () -> CommandParser.parseRunArguments(List.of("node-1", "--timeout", "10s")));
         assertThrows(IllegalArgumentException.class,
                 () -> CommandParser.parseRunArguments(List.of("node-1", "--timeout", "0s", "echo")));
+        assertThrows(IllegalArgumentException.class,
+                () -> CommandParser.parseRunArguments(List.of("node-1", "--file")));
+        assertThrows(IllegalArgumentException.class,
+                () -> CommandParser.parseRunArguments(List.of("node-1", "--file=", "echo")));
     }
 
     @Test

@@ -140,6 +140,13 @@ public final class NodeEntry {
         return activeSession.send(message);
     }
 
+    public synchronized int pendingOutboundCount() {
+        if (activeSession == null || !activeSession.isOpen()) {
+            return 0;
+        }
+        return activeSession.pendingOutboundCount();
+    }
+
     public String nodeId() {
         return nodeId;
     }

@@ -72,6 +72,7 @@ public final class ResultStore {
         appendJsonString(sb, "command", spec.command(), true);
         appendJsonString(sb, "args", String.join(" ", spec.args()), true);
         sb.append("  \"useShell\": ").append(spec.useShell()).append(",\n");
+        sb.append("  \"fileCount\": ").append(spec.files().size()).append(",\n");
         appendJsonString(sb, "status", entry.status().name(), true);
         sb.append("  \"exitCode\": ").append(result != null && result.exitCode() != null ? result.exitCode() : "null").append(",\n");
         sb.append("  \"pid\": ").append(entry.pid() != null ? entry.pid() : "null").append(",\n");
@@ -102,6 +103,18 @@ public final class ResultStore {
             sb.append(' ').append(String.join(" ", spec.args()));
         }
         sb.append(" (shell=").append(spec.useShell()).append(")\n");
+        if (!spec.files().isEmpty()) {
+            sb.append("Files:       ");
+            for (int i = 0; i < spec.files().size(); i++) {
+                var f = spec.files().get(i);
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                sb.append(f.fileName()).append(" (").append(f.sizeBytes()).append(" B, sha256=")
+                  .append(f.shortHash()).append(')');
+            }
+            sb.append('\n');
+        }
         sb.append("Status:      ").append(entry.status()).append('\n');
         sb.append("Exit Code:   ").append(result != null && result.exitCode() != null ? result.exitCode() : "N/A").append('\n');
         sb.append("PID:         ").append(entry.pid() != null ? entry.pid() : "N/A").append('\n');

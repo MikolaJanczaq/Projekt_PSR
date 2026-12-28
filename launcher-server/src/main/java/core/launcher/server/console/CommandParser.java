@@ -3,6 +3,7 @@ package core.launcher.server.console;
 import core.launcher.common.config.CliArgs;
 import core.launcher.common.model.TaskStatus;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -95,12 +96,12 @@ public final class CommandParser {
 
     /**
      * Parses arguments following the {@code run} command:
-     * {@code <target> [--timeout <dur>] [--shell] [--cwd <dir>] [--env K=V]... [--] <command> [args...]}
+     * {@code <target> [--timeout <dur>] [--shell] [--stream] [--file <path>]... [--cwd <dir>] [--env K=V]... [--] <command> [args...]}
      */
     public static ParsedRunCommand parseRunArguments(List<String> args) {
         if (args == null || args.isEmpty()) {
             throw new IllegalArgumentException(
-                    "Usage: run <node|n1,n2|all|auto> [--timeout 30s] [--shell] [--cwd <dir>] [--env K=V] <command> [args...]");
+                    "Usage: run <node|n1,n2|all|auto> [--timeout 30s] [--shell] [--stream] [--file <path>] [--cwd <dir>] [--env K=V] <command> [args...]");
         }
 
         String target = args.get(0);
@@ -114,6 +115,7 @@ public final class CommandParser {
         boolean streamOutput = false;
         String workingDir = null;
         Map<String, String> env = new LinkedHashMap<>();
+        List<Path> files = new ArrayList<>();
 
         int idx = 1;
         while (idx < args.size()) {
@@ -131,6 +133,23 @@ public final class CommandParser {
                 idx++;
             } else if ("--stream".equalsIgnoreCase(token)) {
                 streamOutput = true;
+                idx++;
+            } else if ("--file".equalsIgnoreCase(token)) {
+                if (idx + 1 >= args.size()) {
+                    throw new IllegalArgumentException("Option --file requires a local file path");
+                }
+                String filePath = args.get(++idx);
+                if (filePath.isBlank()) {
+                    throw new IllegalArgumentException("Option --file path must not be blank");
+                }
+                files.add(Path.of(filePath));
+                idx++;
+            } else if (token.toLowerCase(Locale.ROOT).startsWith("--file=")) {
+                String filePath = token.substring("--file=".length());
+                if (filePath.isBlank()) {
+                    throw new IllegalArgumentException("Option --file path must not be blank");
+                }
+                files.add(Path.of(filePath));
                 idx++;
             } else if ("--timeout".equalsIgnoreCase(token)) {
                 if (idx + 1 >= args.size()) {
@@ -187,7 +206,8 @@ public final class CommandParser {
                 streamOutput,
                 workingDir,
                 Collections.unmodifiableMap(env),
-                timeoutMs
+                timeoutMs,
+                List.copyOf(files)
         );
     }
 
@@ -265,7 +285,8 @@ public final class CommandParser {
             boolean streamOutput,
             String workingDir,
             Map<String, String> env,
-            Long timeoutMsOverride
+            Long timeoutMsOverride,
+            List<Path> files
     ) {
     }
 

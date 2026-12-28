@@ -71,6 +71,10 @@ public final class ClientSession implements ConnectionListener, Closeable {
         return connection.send(message);
     }
 
+    public int pendingOutboundCount() {
+        return connection.pendingOutboundCount();
+    }
+
     public void sendDisconnectAndClose(String reason) {
         gracefulDisconnect.set(true);
         this.disconnectReason = reason;

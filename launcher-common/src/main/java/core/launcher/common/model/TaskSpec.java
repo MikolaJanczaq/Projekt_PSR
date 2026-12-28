@@ -17,11 +17,26 @@ public record TaskSpec(
         String workingDir,
         Map<String, String> env,
         long timeoutMs,
-        int maxOutputBytes
+        int maxOutputBytes,
+        List<FileReference> files
 ) implements Serializable {
 
     @Serial
     private static final long serialVersionUID = 1L;
+
+    public TaskSpec(
+            String taskId,
+            String jobId,
+            String command,
+            List<String> args,
+            boolean useShell,
+            String workingDir,
+            Map<String, String> env,
+            long timeoutMs,
+            int maxOutputBytes
+    ) {
+        this(taskId, jobId, command, args, useShell, workingDir, env, timeoutMs, maxOutputBytes, List.of());
+    }
 
     public TaskSpec {
         if (taskId == null || taskId.isBlank()) {
@@ -32,6 +47,7 @@ public record TaskSpec(
         }
         args = (args == null) ? List.of() : List.copyOf(args);
         env = (env == null) ? Map.of() : Map.copyOf(env);
+        files = (files == null) ? List.of() : List.copyOf(files);
         if (maxOutputBytes <= 0) {
             maxOutputBytes = 1_048_576;
         }

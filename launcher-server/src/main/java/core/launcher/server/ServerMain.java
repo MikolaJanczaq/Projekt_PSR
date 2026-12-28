@@ -151,6 +151,9 @@ public final class ServerMain {
                   --no-discovery              Disable UDP multicast LAN discovery beacon
                   --discovery-group <ip>      UDP multicast group (default: 239.255.42.42)
                   --discovery-port <port>     UDP multicast port (default: 54322)
+                  --file-chunk-size <bytes>   Chunk size for file uploads (default: 65536)
+                  --file-transfer-timeout <d> Timeout per file upload, e.g. 120s (default: 120s)
+                  --max-file-size-bytes <B>   Maximum single file upload size (default: 104857600)
                   --debug                     Enable verbose DEBUG logging
                   --help                      Display this help message
                 """);

@@ -7,6 +7,10 @@ import core.launcher.common.net.TcpConnection;
 import core.launcher.common.protocol.CancelTaskMessage;
 import core.launcher.common.protocol.DisconnectMessage;
 import core.launcher.common.protocol.ErrorMessage;
+import core.launcher.common.protocol.FileCheckMessage;
+import core.launcher.common.protocol.FileTransferChunkMessage;
+import core.launcher.common.protocol.FileTransferCompleteMessage;
+import core.launcher.common.protocol.FileTransferStartMessage;
 import core.launcher.common.protocol.HeartbeatAckMessage;
 import core.launcher.common.protocol.Message;
 import core.launcher.common.protocol.RegisterAckMessage;
@@ -48,6 +52,7 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
     private final AtomicBoolean registered = new AtomicBoolean(false);
 
     private volatile Consumer<Message> taskMessageHandler;
+    private volatile Consumer<Message> fileMessageHandler;
     private volatile TcpConnection activeConnection;
     private volatile CountDownLatch disconnectLatch;
     private volatile String assignedNodeId = "";
@@ -68,6 +73,10 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
 
     public void setTaskMessageHandler(Consumer<Message> handler) {
         this.taskMessageHandler = handler;
+    }
+
+    public void setFileMessageHandler(Consumer<Message> handler) {
+        this.fileMessageHandler = handler;
     }
 
     public void addSessionListener(AgentSessionListener listener) {
@@ -195,6 +204,10 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
             case RunTaskMessage runTask -> dispatchTaskMessage(runTask);
             case CancelTaskMessage cancelTask -> dispatchTaskMessage(cancelTask);
             case TaskResultAckMessage resultAck -> dispatchTaskMessage(resultAck);
+            case FileCheckMessage fileCheck -> dispatchFileMessage(fileCheck);
+            case FileTransferStartMessage fileStart -> dispatchFileMessage(fileStart);
+            case FileTransferChunkMessage fileChunk -> dispatchFileMessage(fileChunk);
+            case FileTransferCompleteMessage fileComplete -> dispatchFileMessage(fileComplete);
             case DisconnectMessage disc -> {
                 LOG.info(() -> "Server requested disconnect: " + disc.reason());
                 connection.close();
@@ -230,6 +243,28 @@ public final class ServerConnectionManager implements ConnectionListener, Closea
             handler.accept(message);
         } else {
             LOG.warning(() -> "No taskMessageHandler configured for " + message.getClass().getSimpleName());
+        }
+    }
+
+    private void dispatchFileMessage(Message message) {
+        if (!registered.get()) {
+            LOG.warning(() -> "Ignored " + message.getClass().getSimpleName() + " before registration completed");
+            return;
+        }
+        if (message.sessionEpoch() != this.sessionEpoch) {
+            LOG.warning(() -> String.format(
+                    "Ignored %s with stale epoch=%d (active epoch=%d)",
+                    message.getClass().getSimpleName(),
+                    message.sessionEpoch(),
+                    this.sessionEpoch
+            ));
+            return;
+        }
+        Consumer<Message> handler = this.fileMessageHandler;
+        if (handler != null) {
+            handler.accept(message);
+        } else {
+            LOG.warning(() -> "No fileMessageHandler configured for " + message.getClass().getSimpleName());
         }
     }
 

@@ -1,6 +1,7 @@
 package core.launcher.server.tasks;
 
 import core.launcher.common.protocol.TaskOutputChunkMessage;
+import core.launcher.server.files.FileTransferService;
 
 /**
  * Listener notified about task lifecycle events on the coordinator server.
@@ -12,6 +13,9 @@ public interface TaskEventListener {
     }
 
     default void onTaskDispatched(TaskEntry entry) {
+    }
+
+    default void onFileTransferCompleted(TaskEntry entry, FileTransferService.TransferSummary summary) {
     }
 
     default void onTaskStarted(TaskEntry entry) {
