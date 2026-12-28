@@ -1,6 +1,8 @@
 package core.launcher.agent;
 
 import core.launcher.agent.exec.AgentTaskExecutor;
+import core.launcher.agent.files.AgentFileCache;
+import core.launcher.agent.files.AgentFileReceiver;
 import core.launcher.agent.net.HeartbeatSender;
 import core.launcher.agent.net.MulticastDiscoveryClient;
 import core.launcher.agent.net.ServerConnectionManager;
@@ -61,10 +63,21 @@ public final class AgentMain {
                 systemInfoCollector,
                 logicalClock
         );
+        AgentFileCache fileCache = new AgentFileCache(
+                effectiveConfig.cacheDir(),
+                effectiveConfig.maxCacheBytes()
+        );
+        AgentFileReceiver fileReceiver = new AgentFileReceiver(
+                effectiveConfig,
+                fileCache,
+                connectionManager,
+                logicalClock
+        );
         AgentTaskExecutor taskExecutor = new AgentTaskExecutor(
                 effectiveConfig,
                 connectionManager,
-                logicalClock
+                logicalClock,
+                fileCache
         );
         HeartbeatSender heartbeatSender = new HeartbeatSender(
                 effectiveConfig,
@@ -75,6 +88,8 @@ public final class AgentMain {
         );
 
         connectionManager.setTaskMessageHandler(taskExecutor::handleMessage);
+        connectionManager.setFileMessageHandler(fileReceiver::handleMessage);
+        connectionManager.addSessionListener(fileReceiver);
         connectionManager.addSessionListener(taskExecutor);
         connectionManager.addSessionListener(heartbeatSender);
 
@@ -84,6 +99,7 @@ public final class AgentMain {
             log.info("Shutdown signal received, disconnecting agent...");
             heartbeatSender.close();
             taskExecutor.close();
+            fileReceiver.close();
             connectionManager.close();
             shutdownLatch.countDown();
         }, "agent-shutdown-hook"));
@@ -97,6 +113,7 @@ public final class AgentMain {
         } finally {
             heartbeatSender.close();
             taskExecutor.close();
+            fileReceiver.close();
             connectionManager.close();
         }
     }
@@ -117,6 +134,9 @@ public final class AgentMain {
                   --discovery-group <ip>      UDP multicast group (default: 239.255.42.42)
                   --discovery-port <port>     UDP multicast port (default: 54322)
                   --discovery-timeout <dur>   Discovery timeout (default: 5s)
+                  --cache-dir <dir>           Directory for SHA-256 cached files (default: agent-cache)
+                  --max-cache-bytes <bytes>   Maximum local cache size in bytes (default: 536870912)
+                  --max-file-size-bytes <B>   Maximum accepted single file size (default: 104857600)
                   --debug                     Enable verbose DEBUG logging
                   --help                      Display this help message
                 """);

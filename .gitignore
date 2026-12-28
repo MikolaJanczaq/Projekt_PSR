@@ -39,6 +39,7 @@ out/
 /logs/
 /results/
 /data/
+/agent-cache/
 .agent-id
 
 # OS

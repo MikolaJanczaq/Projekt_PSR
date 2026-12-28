@@ -20,7 +20,13 @@ public sealed interface Message extends Serializable
                 TaskResultAckMessage,
                 CancelTaskMessage,
                 DisconnectMessage,
-                ErrorMessage {
+                ErrorMessage,
+                FileCheckMessage,
+                FileCheckResponseMessage,
+                FileTransferStartMessage,
+                FileTransferChunkMessage,
+                FileTransferCompleteMessage,
+                FileTransferAckMessage {
 
     UUID messageId();
 

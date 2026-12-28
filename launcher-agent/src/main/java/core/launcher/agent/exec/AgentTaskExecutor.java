@@ -1,10 +1,13 @@
 package core.launcher.agent.exec;
 
 import core.launcher.agent.AgentConfig;
+import core.launcher.agent.files.AgentFileCache;
 import core.launcher.agent.net.AgentSessionListener;
 import core.launcher.agent.net.ServerConnectionManager;
+import core.launcher.common.model.FileReference;
 import core.launcher.common.model.TaskResult;
 import core.launcher.common.model.TaskSpec;
+import core.launcher.common.model.TaskStatus;
 import core.launcher.common.protocol.CancelTaskMessage;
 import core.launcher.common.protocol.Message;
 import core.launcher.common.protocol.RunTaskMessage;
@@ -45,6 +48,7 @@ public final class AgentTaskExecutor implements AgentSessionListener, Closeable 
     private final AgentConfig config;
     private final ServerConnectionManager connectionManager;
     private final LamportClock logicalClock;
+    private final AgentFileCache fileCache;
     private final ProcessRunner processRunner;
     private final ExecutorService workerPool;
     private final Map<String, RunningTask> activeTasks = new ConcurrentHashMap<>();
@@ -61,9 +65,20 @@ public final class AgentTaskExecutor implements AgentSessionListener, Closeable 
             ServerConnectionManager connectionManager,
             LamportClock logicalClock
     ) {
+        this(config, connectionManager, logicalClock,
+                new AgentFileCache(config.cacheDir(), config.maxCacheBytes()));
+    }
+
+    public AgentTaskExecutor(
+            AgentConfig config,
+            ServerConnectionManager connectionManager,
+            LamportClock logicalClock,
+            AgentFileCache fileCache
+    ) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.connectionManager = Objects.requireNonNull(connectionManager, "connectionManager must not be null");
         this.logicalClock = Objects.requireNonNull(logicalClock, "logicalClock must not be null");
+        this.fileCache = Objects.requireNonNull(fileCache, "fileCache must not be null");
         this.processRunner = new ProcessRunner(config.processCharset());
 
         AtomicInteger threadCounter = new AtomicInteger(0);
@@ -154,10 +169,37 @@ public final class AgentTaskExecutor implements AgentSessionListener, Closeable 
     private void executeTask(TaskSpec spec, ProcessRunner.ExecutionHandle handle) {
         String taskId = spec.taskId();
         String currentNodeId = connectionManager.assignedNodeId();
+        AgentFileCache.StagedWorkspace stagedWorkspace = null;
         try {
+            TaskSpec effectiveSpec = spec;
+            if (!spec.files().isEmpty()) {
+                long stageStart = System.currentTimeMillis();
+                try {
+                    stagedWorkspace = fileCache.stageFilesForTask(taskId, spec.files());
+                    effectiveSpec = resolveStagedTaskSpec(spec, stagedWorkspace);
+                } catch (Exception stageEx) {
+                    LOG.log(Level.WARNING, "Failed to stage cached files for task=" + taskId, stageEx);
+                    TaskResult failedResult = new TaskResult(
+                            taskId,
+                            currentNodeId,
+                            TaskStatus.FAILED,
+                            null,
+                            "",
+                            "",
+                            false,
+                            stageStart,
+                            System.currentTimeMillis(),
+                            "Failed to stage cached task files: " + stageEx.getMessage()
+                    );
+                    pendingResults.put(taskId, failedResult);
+                    sendTaskFinished(failedResult);
+                    return;
+                }
+            }
+
             TaskResult result = processRunner.run(
                     currentNodeId,
-                    spec,
+                    effectiveSpec,
                     handle,
                     (pid, startedAt) -> {
                         LOG.info(() -> String.format("Task started: taskId=%s, pid=%d", taskId, pid));
@@ -202,10 +244,53 @@ public final class AgentTaskExecutor implements AgentSessionListener, Closeable 
         } catch (Exception ex) {
             LOG.log(Level.SEVERE, "Unexpected error while executing task=" + taskId, ex);
         } finally {
+            fileCache.cleanupWorkspace(stagedWorkspace);
             synchronized (admissionLock) {
                 activeTasks.remove(taskId);
             }
         }
+    }
+
+    private static TaskSpec resolveStagedTaskSpec(TaskSpec spec, AgentFileCache.StagedWorkspace staged) {
+        String resolvedCommand = applyPlaceholders(spec.command(), staged);
+        if (!spec.useShell() && staged.filesByName().containsKey(resolvedCommand)) {
+            resolvedCommand = staged.filesByName().get(resolvedCommand).toAbsolutePath().toString();
+        }
+        List<String> resolvedArgs = new ArrayList<>(spec.args().size());
+        for (String arg : spec.args()) {
+            resolvedArgs.add(applyPlaceholders(arg, staged));
+        }
+        String effectiveWorkingDir = (spec.workingDir() == null || spec.workingDir().isBlank())
+                ? staged.workDir().toAbsolutePath().toString()
+                : applyPlaceholders(spec.workingDir(), staged);
+
+        return new TaskSpec(
+                spec.taskId(),
+                spec.jobId(),
+                resolvedCommand,
+                resolvedArgs,
+                spec.useShell(),
+                effectiveWorkingDir,
+                spec.env(),
+                spec.timeoutMs(),
+                spec.maxOutputBytes(),
+                spec.files()
+        );
+    }
+
+    private static String applyPlaceholders(String input, AgentFileCache.StagedWorkspace staged) {
+        if (input == null || !input.contains("{{")) {
+            return input;
+        }
+        String result = input;
+        if (staged.primaryFile() != null) {
+            result = result.replace("{{file}}", staged.primaryFile().toAbsolutePath().toString());
+        }
+        result = result.replace("{{workdir}}", staged.workDir().toAbsolutePath().toString());
+        for (Map.Entry<String, Path> entry : staged.filesByName().entrySet()) {
+            result = result.replace("{{file:" + entry.getKey() + "}}", entry.getValue().toAbsolutePath().toString());
+        }
+        return result;
     }
 
     private void handleCancelTask(CancelTaskMessage message) {
@@ -268,6 +353,9 @@ public final class AgentTaskExecutor implements AgentSessionListener, Closeable 
             return true;
         }
         String rawCommand = spec.command().trim();
+        if ("{{file}}".equals(rawCommand) && !spec.files().isEmpty()) {
+            rawCommand = spec.files().get(0).fileName();
+        }
         String firstToken = rawCommand.split("\\s+")[0];
         String executableName = extractFileName(firstToken).toLowerCase(Locale.ROOT);
         String executableWithoutExe = executableName.endsWith(".exe")

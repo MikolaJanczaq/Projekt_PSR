@@ -1,11 +1,13 @@
 package core.launcher.server.console;
 
+import core.launcher.common.model.FileReference;
 import core.launcher.common.model.NodeInfo;
 import core.launcher.common.model.OutputStreamType;
 import core.launcher.common.model.TaskResult;
 import core.launcher.common.model.TaskSpec;
 import core.launcher.common.protocol.TaskOutputChunkMessage;
 import core.launcher.server.ServerConfig;
+import core.launcher.server.files.FileTransferService;
 import core.launcher.server.registry.NodeEntry;
 import core.launcher.server.registry.NodeEventListener;
 import core.launcher.server.registry.NodeRegistry;
@@ -254,12 +256,15 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
                       Show this command reference.
                   nodes
                       List all registered execution nodes with status, slots, CPU, and heartbeat age.
-                  run <node|n1,n2|all|auto> [--timeout 30s] [--shell] [--stream] [--cwd <dir>] [--env K=V] <cmd> [args...]
+                  run <node|n1,n2|all|auto> [--timeout 30s] [--shell] [--stream] [--file <path>]... [--cwd <dir>] [--env K=V] <cmd> [args...]
                       Submit a task to a specific node, comma-separated list, all ACTIVE nodes, or least-loaded ('auto').
+                      Use --file <path> (repeatable) to upload local files in chunks with SHA-256 caching on agents.
+                      Placeholders {{file}}, {{file:<name>}}, and {{workdir}} are resolved on the remote node.
                       Examples:
                         run node-1 java -version
                         run all --shell --timeout 10s "echo hello && hostname"
                         run auto --shell --stream "ping -n 3 127.0.0.1"
+                        run all --file scripts/PrimeWorker.java java PrimeWorker.java 1 1000000
                   tasks [--node <nodeId>] [--status <STATUS>]
                       List tasks, optionally filtered by node ID and/or status.
                   task <taskId>
@@ -322,7 +327,8 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
                 parsed.useShell(),
                 parsed.workingDir(),
                 parsed.env(),
-                parsed.timeoutMsOverride()
+                parsed.timeoutMsOverride(),
+                parsed.files()
         ));
 
         if (!outcome.accepted()) {
@@ -411,6 +417,18 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
           .append(" (shell=").append(spec.useShell()).append(")").append(System.lineSeparator());
         if (spec.workingDir() != null && !spec.workingDir().isBlank()) {
             sb.append("  Working Dir: ").append(spec.workingDir()).append(System.lineSeparator());
+        }
+        if (!spec.files().isEmpty()) {
+            sb.append("  Files:       ");
+            for (int i = 0; i < spec.files().size(); i++) {
+                FileReference f = spec.files().get(i);
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                sb.append(f.fileName()).append(" (").append(f.sizeBytes()).append(" B, sha256=")
+                  .append(f.shortHash()).append(")");
+            }
+            sb.append(System.lineSeparator());
         }
         sb.append("  Timeout:     ").append(TableFormatter.formatDuration(spec.timeoutMs())).append(System.lineSeparator());
         sb.append("  Created At:  ").append(formatTimestamp(entry.createdAtEpochMs())).append(System.lineSeparator());
@@ -602,6 +620,17 @@ public final class OperatorConsole implements NodeEventListener, TaskEventListen
     }
 
     // --- TaskEventListener callbacks ---
+
+    @Override
+    public void onFileTransferCompleted(TaskEntry entry, FileTransferService.TransferSummary summary) {
+        emitEvent(String.format("Files ready for %s on %s (uploaded=%d [%d B], cacheHits=%d, %s)",
+                entry.taskId(),
+                entry.nodeId(),
+                summary.uploadedFiles(),
+                summary.bytesUploaded(),
+                summary.cacheHits(),
+                TableFormatter.formatDuration(summary.durationMs())));
+    }
 
     @Override
     public void onTaskStarted(TaskEntry entry) {

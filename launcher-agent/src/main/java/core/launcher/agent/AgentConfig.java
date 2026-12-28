@@ -5,6 +5,7 @@ import core.launcher.common.net.DiscoveryProtocol;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Properties;
@@ -26,11 +27,18 @@ public record AgentConfig(
         boolean discoveryEnabled,
         String discoveryGroup,
         int discoveryPort,
-        long discoveryTimeoutMs
+        long discoveryTimeoutMs,
+        Path cacheDir,
+        long maxCacheBytes,
+        long maxFileSizeBytes
 ) {
 
+    public static final Path DEFAULT_CACHE_DIR = Path.of("agent-cache");
+    public static final long DEFAULT_MAX_CACHE_BYTES = 512L * 1024L * 1024L;
+    public static final long DEFAULT_MAX_FILE_SIZE_BYTES = 100L * 1024L * 1024L;
+
     /**
-     * Convenience constructor defaulting UDP multicast discovery to disabled.
+     * Convenience constructor defaulting UDP multicast discovery to disabled and using default cache settings.
      */
     public AgentConfig(
             String serverHost,
@@ -60,7 +68,52 @@ public record AgentConfig(
                 false,
                 DiscoveryProtocol.DEFAULT_MULTICAST_GROUP,
                 DiscoveryProtocol.DEFAULT_MULTICAST_PORT,
-                DiscoveryProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS
+                DiscoveryProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS,
+                DEFAULT_CACHE_DIR,
+                DEFAULT_MAX_CACHE_BYTES,
+                DEFAULT_MAX_FILE_SIZE_BYTES
+        );
+    }
+
+    /**
+     * Convenience constructor using default file cache settings.
+     */
+    public AgentConfig(
+            String serverHost,
+            int serverPort,
+            String nodeId,
+            String nodeName,
+            int maxConcurrentTasks,
+            long reconnectInitialDelayMs,
+            long reconnectMaxDelayMs,
+            String processCharset,
+            String authToken,
+            Set<String> allowedCommands,
+            String logLevel,
+            boolean discoveryEnabled,
+            String discoveryGroup,
+            int discoveryPort,
+            long discoveryTimeoutMs
+    ) {
+        this(
+                serverHost,
+                serverPort,
+                nodeId,
+                nodeName,
+                maxConcurrentTasks,
+                reconnectInitialDelayMs,
+                reconnectMaxDelayMs,
+                processCharset,
+                authToken,
+                allowedCommands,
+                logLevel,
+                discoveryEnabled,
+                discoveryGroup,
+                discoveryPort,
+                discoveryTimeoutMs,
+                DEFAULT_CACHE_DIR,
+                DEFAULT_MAX_CACHE_BYTES,
+                DEFAULT_MAX_FILE_SIZE_BYTES
         );
     }
 
@@ -80,7 +133,10 @@ public record AgentConfig(
                 discoveryEnabled,
                 discoveryGroup,
                 discoveryPort,
-                discoveryTimeoutMs
+                discoveryTimeoutMs,
+                cacheDir,
+                maxCacheBytes,
+                maxFileSizeBytes
         );
     }
 
@@ -93,6 +149,15 @@ public record AgentConfig(
         }
         if (maxConcurrentTasks < 1) {
             throw new IllegalArgumentException("Max concurrent tasks must be at least 1, got: " + maxConcurrentTasks);
+        }
+        if (cacheDir == null) {
+            cacheDir = DEFAULT_CACHE_DIR;
+        }
+        if (maxCacheBytes <= 0) {
+            maxCacheBytes = DEFAULT_MAX_CACHE_BYTES;
+        }
+        if (maxFileSizeBytes <= 0) {
+            maxFileSizeBytes = DEFAULT_MAX_FILE_SIZE_BYTES;
         }
     }
 
@@ -145,6 +210,10 @@ public record AgentConfig(
         long discoveryTimeoutMs = cli.getDurationMs("discovery-timeout", props, "agent.discovery.timeout.ms",
                 DiscoveryProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS);
 
+        String cacheDirStr = cli.get("cache-dir", props, "agent.cache.dir", DEFAULT_CACHE_DIR.toString());
+        long maxCacheBytes = cli.getLong("max-cache-bytes", props, "agent.cache.max.bytes", DEFAULT_MAX_CACHE_BYTES);
+        long maxFileSizeBytes = cli.getLong("max-file-size-bytes", props, "agent.file.max.size.bytes", DEFAULT_MAX_FILE_SIZE_BYTES);
+
         return new AgentConfig(
                 host,
                 port,
@@ -160,7 +229,10 @@ public record AgentConfig(
                 discoveryEnabled,
                 discoveryGroup,
                 discoveryPort,
-                discoveryTimeoutMs
+                discoveryTimeoutMs,
+                Path.of(cacheDirStr),
+                maxCacheBytes,
+                maxFileSizeBytes
         );
     }
 

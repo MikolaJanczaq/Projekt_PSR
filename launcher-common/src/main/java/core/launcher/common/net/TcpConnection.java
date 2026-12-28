@@ -1,6 +1,19 @@
 package core.launcher.common.net;
 
+import core.launcher.common.protocol.CancelTaskMessage;
+import core.launcher.common.protocol.DisconnectMessage;
+import core.launcher.common.protocol.ErrorMessage;
+import core.launcher.common.protocol.FileCheckMessage;
+import core.launcher.common.protocol.FileCheckResponseMessage;
+import core.launcher.common.protocol.FileTransferAckMessage;
+import core.launcher.common.protocol.FileTransferChunkMessage;
+import core.launcher.common.protocol.FileTransferCompleteMessage;
+import core.launcher.common.protocol.FileTransferStartMessage;
+import core.launcher.common.protocol.HeartbeatAckMessage;
+import core.launcher.common.protocol.HeartbeatMessage;
 import core.launcher.common.protocol.Message;
+import core.launcher.common.protocol.RegisterAckMessage;
+import core.launcher.common.protocol.RegisterMessage;
 import core.launcher.common.util.AppLogger;
 
 import java.io.Closeable;
@@ -13,8 +26,9 @@ import java.net.SocketAddress;
 import java.net.SocketException;
 import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -23,19 +37,31 @@ import java.util.logging.Logger;
  * Implements the Single Socket Channel and Request Pipeline patterns:
  * - ObjectOutputStream is created and flushed before ObjectInputStream to prevent header deadlocks.
  * - A dedicated reader thread continuously reads incoming {@link Message} objects.
- * - A dedicated writer thread serializes outbound messages from a {@link BlockingQueue}
+ * - A dedicated writer thread serializes outbound messages from a priority-aware FIFO queue
+ *   so control frames (heartbeats, cancellations, acks) never starve behind bulk file chunks,
  *   and periodically resets the ObjectOutputStream reference cache to prevent memory leaks.
  */
 public final class TcpConnection implements Closeable {
 
     private static final Logger LOG = AppLogger.getLogger(TcpConnection.class);
     private static final int STREAM_RESET_INTERVAL = 100;
+    private static final int CHUNK_RESET_INTERVAL = 16;
+
+    private record QueuedMessage(int priority, long sequence, Message message)
+            implements Comparable<QueuedMessage> {
+        @Override
+        public int compareTo(QueuedMessage other) {
+            int p = Integer.compare(this.priority, other.priority);
+            return p != 0 ? p : Long.compare(this.sequence, other.sequence);
+        }
+    }
 
     private final Socket socket;
     private final ObjectOutputStream output;
     private final ObjectInputStream input;
     private final ConnectionListener listener;
-    private final BlockingQueue<Message> outboundQueue = new LinkedBlockingQueue<>();
+    private final BlockingQueue<QueuedMessage> outboundQueue = new PriorityBlockingQueue<>();
+    private final AtomicLong outboundSequence = new AtomicLong(0);
     private final Object writeLock = new Object();
     private final AtomicBoolean started = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -43,6 +69,7 @@ public final class TcpConnection implements Closeable {
     private Thread readerThread;
     private Thread writerThread;
     private int messagesWrittenSinceReset = 0;
+    private int chunksWrittenSinceReset = 0;
 
     public TcpConnection(Socket socket, ConnectionListener listener) throws IOException {
         this.socket = Objects.requireNonNull(socket, "socket must not be null");
@@ -78,7 +105,16 @@ public final class TcpConnection implements Closeable {
         if (closed.get()) {
             return false;
         }
-        return outboundQueue.offer(message);
+        int priority = priorityOf(message);
+        long seq = outboundSequence.incrementAndGet();
+        return outboundQueue.offer(new QueuedMessage(priority, seq, message));
+    }
+
+    /**
+     * Returns the current number of messages waiting in the outbound queue (useful for upload backpressure).
+     */
+    public int pendingOutboundCount() {
+        return outboundQueue.size();
     }
 
     /**
@@ -147,8 +183,8 @@ public final class TcpConnection implements Closeable {
     private void runWriterLoop() {
         try {
             while (!closed.get()) {
-                Message msg = outboundQueue.take();
-                writeToStream(msg);
+                QueuedMessage queued = outboundQueue.take();
+                writeToStream(queued.message());
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
@@ -164,11 +200,37 @@ public final class TcpConnection implements Closeable {
             output.writeObject(msg);
             output.flush();
             messagesWrittenSinceReset++;
-            if (messagesWrittenSinceReset >= STREAM_RESET_INTERVAL) {
+            if (msg instanceof FileTransferChunkMessage) {
+                chunksWrittenSinceReset++;
+            }
+            if (messagesWrittenSinceReset >= STREAM_RESET_INTERVAL
+                    || chunksWrittenSinceReset >= CHUNK_RESET_INTERVAL) {
                 output.reset();
                 messagesWrittenSinceReset = 0;
+                chunksWrittenSinceReset = 0;
             }
         }
+    }
+
+    private static int priorityOf(Message msg) {
+        if (msg instanceof RegisterMessage
+                || msg instanceof RegisterAckMessage
+                || msg instanceof HeartbeatMessage
+                || msg instanceof HeartbeatAckMessage
+                || msg instanceof CancelTaskMessage
+                || msg instanceof DisconnectMessage
+                || msg instanceof ErrorMessage
+                || msg instanceof FileCheckMessage
+                || msg instanceof FileCheckResponseMessage
+                || msg instanceof FileTransferAckMessage) {
+            return 0;
+        }
+        if (msg instanceof FileTransferStartMessage
+                || msg instanceof FileTransferChunkMessage
+                || msg instanceof FileTransferCompleteMessage) {
+            return 2;
+        }
+        return 1;
     }
 
     @Override
