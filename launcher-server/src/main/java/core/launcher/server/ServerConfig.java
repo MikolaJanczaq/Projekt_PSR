@@ -26,7 +26,8 @@ public record ServerConfig(
         int discoveryPort,
         int fileChunkSizeBytes,
         long fileTransferTimeoutMs,
-        long maxFileSizeBytes
+        long maxFileSizeBytes,
+        boolean guiEnabled
 ) {
 
     public static final int DEFAULT_PORT = 54321;
@@ -73,7 +74,8 @@ public record ServerConfig(
                 DiscoveryProtocol.DEFAULT_MULTICAST_PORT,
                 DEFAULT_FILE_CHUNK_SIZE_BYTES,
                 DEFAULT_FILE_TRANSFER_TIMEOUT_MS,
-                DEFAULT_MAX_FILE_SIZE_BYTES
+                DEFAULT_MAX_FILE_SIZE_BYTES,
+                false
         );
     }
 
@@ -119,7 +121,58 @@ public record ServerConfig(
                 discoveryPort,
                 DEFAULT_FILE_CHUNK_SIZE_BYTES,
                 DEFAULT_FILE_TRANSFER_TIMEOUT_MS,
-                DEFAULT_MAX_FILE_SIZE_BYTES
+                DEFAULT_MAX_FILE_SIZE_BYTES,
+                false
+        );
+    }
+
+    /**
+     * Convenience constructor defaulting desktop GUI to disabled.
+     */
+    public ServerConfig(
+            String bindHost,
+            int port,
+            long heartbeatIntervalMs,
+            int suspectedMultiplier,
+            int offlineMultiplier,
+            long defaultTaskTimeoutMs,
+            int maxOutputBytes,
+            Path resultsDir,
+            Path walFile,
+            String authToken,
+            String logLevel,
+            Path logFile,
+            boolean consoleEnabled,
+            String consoleLogLevel,
+            boolean discoveryEnabled,
+            String discoveryGroup,
+            int discoveryPort,
+            int fileChunkSizeBytes,
+            long fileTransferTimeoutMs,
+            long maxFileSizeBytes
+    ) {
+        this(
+                bindHost,
+                port,
+                heartbeatIntervalMs,
+                suspectedMultiplier,
+                offlineMultiplier,
+                defaultTaskTimeoutMs,
+                maxOutputBytes,
+                resultsDir,
+                walFile,
+                authToken,
+                logLevel,
+                logFile,
+                consoleEnabled,
+                consoleLogLevel,
+                discoveryEnabled,
+                discoveryGroup,
+                discoveryPort,
+                fileChunkSizeBytes,
+                fileTransferTimeoutMs,
+                maxFileSizeBytes,
+                false
         );
     }
 
@@ -181,6 +234,8 @@ public record ServerConfig(
                 DEFAULT_FILE_TRANSFER_TIMEOUT_MS);
         long maxFileSizeBytes = cli.getLong("max-file-size-bytes", props, "server.file.max.size.bytes",
                 DEFAULT_MAX_FILE_SIZE_BYTES);
+        boolean guiEnabled = cli.hasFlag("gui")
+                || Boolean.parseBoolean(cli.get("gui", props, "server.gui.enabled", "false"));
 
         return new ServerConfig(
                 host,
@@ -202,7 +257,8 @@ public record ServerConfig(
                 discoveryPort,
                 fileChunkSizeBytes,
                 fileTransferTimeoutMs,
-                maxFileSizeBytes
+                maxFileSizeBytes,
+                guiEnabled
         );
     }
 
