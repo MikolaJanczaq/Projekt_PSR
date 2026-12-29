@@ -83,7 +83,9 @@ class FailureScenariosIntegrationTest {
 
             agent.close();
             await("node-fail not ACTIVE and lostTask LOST", 10_000, () ->
-                    !isActive(registry, "node-fail") && lostTask.status() == TaskStatus.LOST);
+                    !isActive(registry, "node-fail")
+                            && lostTask.status() == TaskStatus.LOST
+                            && java.nio.file.Files.exists(serverConfig.resultsDir().resolve(lostTask.taskId() + ".log")));
         } finally {
             agent.close();
             monitor.close();

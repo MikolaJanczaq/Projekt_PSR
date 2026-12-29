@@ -4,6 +4,9 @@ import core.launcher.common.config.CliArgs;
 import core.launcher.common.util.AppLogger;
 import core.launcher.common.util.LamportClock;
 import core.launcher.server.console.OperatorConsole;
+import core.launcher.server.gui.MinimalTheme;
+import core.launcher.server.gui.ServerGuiController;
+import core.launcher.server.gui.ServerGuiFrame;
 import core.launcher.server.net.MulticastBeacon;
 import core.launcher.server.net.TcpAcceptor;
 import core.launcher.server.registry.HeartbeatMonitor;
@@ -12,7 +15,10 @@ import core.launcher.server.results.ResultStore;
 import core.launcher.server.tasks.TaskManager;
 import core.launcher.server.tasks.TaskRepository;
 
+import javax.swing.SwingUtilities;
+import java.awt.GraphicsEnvironment;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
@@ -70,6 +76,7 @@ public final class ServerMain {
         CountDownLatch shutdownLatch = new CountDownLatch(1);
         AtomicBoolean shuttingDown = new AtomicBoolean(false);
         OperatorConsole[] consoleRef = new OperatorConsole[1];
+        ServerGuiFrame[] guiRef = new ServerGuiFrame[1];
 
         Runnable shutdownAction = () -> {
             if (!shuttingDown.compareAndSet(false, true)) {
@@ -78,6 +85,10 @@ public final class ServerMain {
             log.info("Shutting down server...");
             if (consoleRef[0] != null) {
                 consoleRef[0].stop();
+            }
+            if (guiRef[0] != null) {
+                ServerGuiFrame frame = guiRef[0];
+                SwingUtilities.invokeLater(frame::closeWithoutTriggeringShutdown);
             }
             if (multicastBeacon != null) {
                 multicastBeacon.close();
@@ -97,7 +108,30 @@ public final class ServerMain {
                 multicastBeacon.start();
             }
 
-            if (config.consoleEnabled()) {
+            if (config.guiEnabled()) {
+                if (GraphicsEnvironment.isHeadless()) {
+                    log.severe("Cannot start desktop GUI in a headless environment. Run without --gui for CLI mode.");
+                    System.err.println("ERROR: Desktop GUI requires a graphical display. Omit --gui for CLI mode.");
+                    System.exit(1);
+                }
+                ServerGuiController guiController = new ServerGuiController(
+                        config,
+                        nodeRegistry,
+                        taskRepository,
+                        taskManager,
+                        shutdownAction
+                );
+                nodeRegistry.addListener(guiController);
+                taskManager.addListener(guiController);
+                SwingUtilities.invokeAndWait(() -> {
+                    MinimalTheme.installLookAndFeel();
+                    ServerGuiFrame frame = new ServerGuiFrame(guiController);
+                    guiRef[0] = frame;
+                    frame.setVisible(true);
+                });
+                log.info("Desktop GUI opened. Close the window or press Ctrl+C to stop the server.");
+                shutdownLatch.await();
+            } else if (config.consoleEnabled()) {
                 OperatorConsole console = new OperatorConsole(
                         config,
                         nodeRegistry,
@@ -116,6 +150,10 @@ public final class ServerMain {
         } catch (IOException e) {
             log.log(Level.SEVERE, "Failed to start TCP Acceptor on port " + config.port(), e);
             System.err.println("ERROR: Failed to start TCP Acceptor on port " + config.port() + ": " + e.getMessage());
+            System.exit(1);
+        } catch (InvocationTargetException e) {
+            log.log(Level.SEVERE, "Failed to initialize desktop GUI", e.getCause());
+            System.err.println("ERROR: Failed to initialize desktop GUI: " + e.getCause());
             System.exit(1);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -147,6 +185,7 @@ public final class ServerMain {
                   --token <secret>            Optional shared authentication token for agents
                   --log-file <file>           Path to server log file (default: logs/server.log)
                   --console-log-level <lvl>   Console log threshold while CLI is active (default: ERROR)
+                  --gui                       Launch minimalist Java Swing desktop GUI instead of CLI
                   --no-console                Run server in headless mode without interactive CLI
                   --no-discovery              Disable UDP multicast LAN discovery beacon
                   --discovery-group <ip>      UDP multicast group (default: 239.255.42.42)
